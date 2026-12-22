@@ -1,10 +1,11 @@
 //! JSONPath の部分集合。対応するのは参照パス（`$`、`$.a.b`、`$['a']`、`$.a[0]`）と、
-//! コンテキストオブジェクトの `$$...` だけ。テンプレートの中では、ほかにフィルタ（`filter`）も使える。
-//! ワイルドカード・`..`・組み込み関数は定義の読み込みで弾く。
+//! コンテキストオブジェクトの `$$...` だけ。テンプレートの中では、ほかにフィルタ（`filter`）と
+//! 組み込み関数（`intrinsic`）も使える。ワイルドカードと `..` は定義の読み込みで弾く。
 
 use serde_json::{Map, Value};
 
 use super::filter::Filter;
+use super::intrinsic::JsonToString;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Segment {
@@ -110,7 +111,7 @@ impl Path {
             .is_some_and(|items| *index >= items.len())
     }
 
-    fn root<'a>(&self, input: &'a Value, context: &'a Value) -> &'a Value {
+    pub(super) fn root<'a>(&self, input: &'a Value, context: &'a Value) -> &'a Value {
         if self.context { context } else { input }
     }
 
@@ -165,18 +166,32 @@ fn unsupported_path(text: &str) -> String {
     format!("unsupported path (sfn-local supports only field names and array indexes): {text}")
 }
 
+/// 値が見つからないパスの文言（2026-12-22 実測）。本物は入力を空白つき（`{"a": 1}`）で出す。
+/// `$$` のパスなら、入力の代わりにコンテキストオブジェクトを出す（同じ日に実測）。
+pub(super) fn not_found(path: &str, field: &str, input: &Value, context: &Value) -> String {
+    let root = if path.starts_with("$$") {
+        context
+    } else {
+        input
+    };
+    format!(
+        "The JSONPath '{path}' specified for the field '{field}' could not be found in the input '{root}'"
+    )
+}
+
 /// テンプレートの `.$` で終わるキーに書ける値。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum TemplateValue {
     Path(Path),
     Filter(Filter),
+    JsonToString(JsonToString),
 }
 
 impl TemplateValue {
     /// エラーが `unsupported` か `intrinsic` で始まるものは、`definition::prefix` が未対応として扱う。
     pub(super) fn parse(text: &str) -> Result<Self, String> {
         if text.starts_with("States.") {
-            return Err("intrinsic functions are not supported by sfn-local yet".into());
+            return JsonToString::parse(text).map(Self::JsonToString);
         }
         match Path::parse_prefix(text)? {
             (path, "") => Ok(Self::Path(path)),
@@ -195,6 +210,9 @@ impl TemplateValue {
                 None => path.is_past_end(input, context).then_some(Value::Null),
             }),
             Self::Filter(filter) => filter.select(input, context),
+            Self::JsonToString(function) => function
+                .evaluate(input, context)
+                .map(|text| Some(text.into())),
         }
     }
 }
@@ -234,14 +252,9 @@ pub fn render_template(template: &Value, input: &Value, context: &Value) -> Resu
             for (key, value) in map {
                 match (key.strip_suffix(".$"), value) {
                     (Some(name), Value::String(text)) => {
-                        // 文言は 2026-12-22 実測。本物は入力を空白つき（`{"a": 1}`）で出す。
                         let value = TemplateValue::parse(text)?
                             .evaluate(input, context)?
-                            .ok_or_else(|| {
-                                format!(
-                                    "The JSONPath '{text}' specified for the field '{key}' could not be found in the input '{input}'"
-                                )
-                            })?;
+                            .ok_or_else(|| not_found(text, key, input, context))?;
                         out.insert(name.to_string(), value);
                     }
                     _ => {
@@ -372,8 +385,11 @@ mod tests {
     }
 
     #[test]
-    fn 組み込み関数はまだ弾く() {
-        let template = json!({"a.$": "States.Format('{}', $.x)"});
-        assert!(validate_template(&template, "/States/A/Parameters").is_err());
+    fn 見つからない_ドル2つ_のパスの文言にはコンテキストが入る() {
+        assert_eq!(
+            render_template(&json!({"r.$": "$$.x"}), &json!({"a": 1}), &json!({"c": 2}))
+                .unwrap_err(),
+            r#"The JSONPath '$$.x' specified for the field 'r.$' could not be found in the input '{"c":2}'"#
+        );
     }
 }

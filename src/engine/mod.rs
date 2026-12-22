@@ -166,11 +166,9 @@ async fn walk(
         let entered_ms = now_millis();
         let object = context.object(&name, entered_ms, 0);
         let (output, next) = match &state.kind {
-            StateKind::Fail { error, cause } => {
-                return Err(Terminal::Failed {
-                    error: error.clone(),
-                    cause: cause.clone(),
-                });
+            StateKind::Fail(fail) => {
+                let (error, cause) = fail.evaluate(&input, &object).map_err(Failure::runtime)?;
+                return Err(Terminal::Failed { error, cause });
             }
             StateKind::Succeed => {
                 let effective = input_of(state, &input, &object)?;
