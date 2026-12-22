@@ -8,7 +8,7 @@ failing halfway through an execution.
 
 | Feature | Notes |
 |---|---|
-| States | `Task`, `Choice`, `Pass`, `Succeed`, `Fail` |
+| States | `Task`, `Choice`, `Wait`, `Pass`, `Succeed`, `Fail` |
 | Paths | `InputPath`, `OutputPath`, `ResultPath`, including `null` |
 | Templates | `Parameters`, `ResultSelector` with `.$` fields |
 | JSONPath | reference paths only: `$`, `$.a.b`, `$['a b']`, `$.a[0]`, and the context object `$$` |
@@ -33,13 +33,28 @@ measured on the real service yet.
 Every other comparison, `And` / `Or` / `Not`, and the `...Path` comparisons are rejected when the definition is loaded.
 So are the fields a Choice state cannot have (`Next`, `End`, `Retry`, `Catch`, `Parameters`, `ResultSelector`, `ResultPath`).
 
+### Wait
+
+A Wait state really waits, then passes its input on. It must have exactly one of these fields:
+
+| Field | Value |
+|---|---|
+| `Seconds` | an integer from 0 to 99999999. Anything else is rejected when the definition is loaded. |
+| `SecondsPath` | a reference path, read after `InputPath`, to a non-negative integer or a string holding one (`"1"`). There is no upper limit of 99999999 here. |
+
+If the `SecondsPath` value is missing, negative or not an integer (`1.0` is not one), the execution fails with
+`States.Runtime`. The top-level `TimeoutSeconds` still applies while waiting.
+
+`Timestamp`, `TimestampPath`, and a `SecondsPath` into the context object (`$$`) are rejected when the definition is loaded.
+So are the fields a Wait state cannot have (`Parameters`, `ResultSelector`, `Result`, `ResultPath`, `Retry`, `Catch`).
+
 ### Path errors
 
 A path that does not resolve at runtime fails the execution with `States.Runtime`, which `Retry` and `Catch` do not match.
 
 ## Not supported yet
 
-`Wait`, `Parallel` and `Map` states; `Choice` comparisons other than `StringEquals` and `IsPresent`; intrinsic functions (`States.Format` and friends); JSONata;
+`Parallel` and `Map` states; `Timestamp` / `TimestampPath` in `Wait`; `Choice` comparisons other than `StringEquals` and `IsPresent`; intrinsic functions (`States.Format` and friends); JSONata;
 `Assign`; `ErrorPath` / `CausePath` in `Fail`; JSONPath wildcards, filters, functions (`length()`) and `..`; `HeartbeatSeconds` is ignored;
 `JitterStrategy` is ignored.
 

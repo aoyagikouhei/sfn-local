@@ -17,3 +17,9 @@ Known differences from the real Step Functions.
   `Lambda.SdkClientException`), not applying `OutputPath` when a `Catch` transitions,
   the messages for rejected `Choice` states, and how `Choice` runs: a non-string value never matching `StringEquals`,
   `null` counting as present, the cause of `States.NoChoiceMatched`, and `States.Runtime` for an unresolved `Variable`.
+- The cause of `States.Runtime` lacks the prefix the real service puts first,
+  `An error occurred while executing the state '<name>' (entered at the event id #<n>).`
+  ([#28](https://github.com/aoyagikouhei/sfn-local/issues/28)).
+- When `SecondsPath` points to an integer beyond 64 bits, the execution fails as on the real service, but the cause shows it as `1e+20`.
+- Not measured for `Wait`: the messages for having none or several of `Seconds`, `SecondsPath`, `Timestamp` and `TimestampPath`
+  or a field it cannot have, whether `SecondsPath` may use `$$`, and combining `SecondsPath` with `InputPath`.
