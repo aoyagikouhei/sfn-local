@@ -213,7 +213,7 @@ fn parse_state(raw: &Map<String, Value>, pointer: &str) -> Result<State, String>
 
 #[cfg(test)]
 mod tests {
-    use super::super::task::{DEFAULT_TASK_TIMEOUT_SECONDS, Resource};
+    use super::super::task::Resource;
     use super::*;
 
     #[test]
@@ -241,7 +241,7 @@ mod tests {
         };
         assert_eq!(task.resource, Resource::LambdaInvoke);
         assert_eq!(task.retry[0].max_attempts, 6);
-        assert_eq!(task.timeout_seconds, DEFAULT_TASK_TIMEOUT_SECONDS);
+        assert_eq!(task.timeout_seconds, None);
     }
 
     #[test]

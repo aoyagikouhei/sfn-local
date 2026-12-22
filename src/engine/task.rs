@@ -6,14 +6,17 @@ use serde_json::{Value, json};
 
 use crate::asl::definition::State;
 use crate::asl::path::render_template;
-use crate::asl::task::{Resource, Task};
+use crate::asl::task::{DEFAULT_TASK_TIMEOUT_SECONDS, Resource, Task};
+use crate::history::Body;
 
 use super::lambda::{CauseText, Lambda};
 use super::retry::{Outcome, Retries, TIMEOUT, catch};
+use super::trail::Trail;
 use super::{Failure, RUNTIME, Run, Terminal, finish, input_of};
 
 pub(super) async fn run_task(
     run: &Run<'_>,
+    trail: &mut Trail<'_>,
     task: &Task,
     state: &State,
     name: &str,
@@ -31,18 +34,40 @@ pub(super) async fn run_task(
             }
             None => effective.clone(),
         };
+        let resource = &task.resource;
+        let function = function(resource, &parameters)?;
+        trail.record(Body::task_scheduled(
+            resource,
+            run.context.region(),
+            &parameters,
+            task.timeout_seconds,
+        ));
+        trail.record(Body::task_started(resource));
+        let limit = task.timeout_seconds.unwrap_or(DEFAULT_TASK_TIMEOUT_SECONDS);
         let attempt = tokio::time::timeout(
-            Duration::from_secs(task.timeout_seconds),
-            invoke(run.lambda, &task.resource, &parameters),
+            Duration::from_secs(limit),
+            invoke(run.lambda, resource, function, &parameters),
         )
-        .await
-        // 時間切れに cause は無い（2026-12-22 実測）。
-        .unwrap_or_else(|_| {
-            Err(Failure {
-                error: TIMEOUT.into(),
-                cause: None,
-            })
-        });
+        .await;
+        let attempt = match attempt {
+            Ok(Ok(result)) => {
+                trail.record(Body::task_succeeded(resource, &result));
+                Ok(result)
+            }
+            Ok(Err(failure)) => {
+                let cause = failure.cause.as_deref();
+                trail.record(Body::task_failed(resource, &failure.error, cause));
+                Err(failure)
+            }
+            // 時間切れに cause は無い（2026-12-22 実測）。
+            Err(_) => {
+                trail.record(Body::task_timed_out(resource, TIMEOUT));
+                Err(Failure {
+                    error: TIMEOUT.into(),
+                    cause: None,
+                })
+            }
+        };
 
         let failure = match attempt {
             Ok(result) => {
@@ -61,19 +86,27 @@ pub(super) async fn run_task(
     catch(&task.catch, failure, input)
 }
 
+/// 呼ぶ関数。`FunctionName` が文字列でなければ、呼び出しを始める前に失敗する。
+fn function<'a>(resource: &'a Resource, parameters: &'a Value) -> Result<&'a str, Failure> {
+    match resource {
+        Resource::LambdaInvoke => parameters
+            .get("FunctionName")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                Failure::runtime("'FunctionName' in 'Parameters' must be a string".into())
+            }),
+        Resource::LambdaFunction(function) => Ok(function),
+    }
+}
+
 async fn invoke(
     lambda: &Lambda,
     resource: &Resource,
+    function: &str,
     parameters: &Value,
 ) -> Result<Value, Failure> {
     match resource {
         Resource::LambdaInvoke => {
-            let function = parameters
-                .get("FunctionName")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    Failure::runtime("'FunctionName' in 'Parameters' must be a string".into())
-                })?;
             let invocation_type = parameters.get("InvocationType").and_then(Value::as_str);
             let invocation = lambda
                 .invoke(
@@ -90,7 +123,7 @@ async fn invoke(
                 "StatusCode": invocation.status,
             }))
         }
-        Resource::LambdaFunction(function) => Ok(lambda
+        Resource::LambdaFunction(_) => Ok(lambda
             .invoke(function, Some(parameters), None, CauseText::AsReturned)
             .await?
             .payload),

@@ -39,3 +39,4 @@
 - Add `StopExecution`: the execution becomes `ABORTED`, its waits, `Map` children and retries stop, and no new Lambda invocation starts ([docs/api.md](docs/api.md#stopexecution)).
 - Fix `Server::stop` never returning, and executions running on after dropping the `Server`, while a client keeps an unfinished request open; such connections are closed after 1 second ([docs/embedding.md](docs/embedding.md#server)).
 - Run Map states in `INLINE` mode (also when `Mode` is omitted), including the older `Iterator` and `Parameters` ([docs/asl.md](docs/asl.md#map)).
+- Add `GetExecutionHistory` with the event order and details measured on the real service, `reverseOrder`, paging and `includeExecutionData` ([docs/api.md](docs/api.md#getexecutionhistory)).

@@ -125,6 +125,11 @@ impl ApiError {
         Self::service("InvalidToken", "Invalid Token: 'Invalid token'".into())
     }
 
+    /// GetExecutionHistory の文言（2026-12-22 実測）。
+    pub fn invalid_history_token() -> Self {
+        Self::service("InvalidToken", "Invalid Token".into())
+    }
+
     /// 文言は未実測（AWS のドキュメントの形に倣った）。
     pub fn state_machine_already_exists(arn: &str) -> Self {
         Self::service(

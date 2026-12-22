@@ -81,6 +81,12 @@ pub fn execution_arn(state_machine_arn: &str, name: &str) -> String {
     )
 }
 
+/// DISTRIBUTED の Map の実行（Map Run）の ARN。形は AWS のドキュメントのとおり。
+pub fn map_run_arn(state_machine_arn: &str, label: &str, id: &str) -> String {
+    let arn = state_machine_arn.replacen(STATE_MACHINE_SEGMENT, ":mapRun:", 1);
+    format!("{arn}/{label}:{id}")
+}
+
 /// 名前に使えない文字（AWS のドキュメントの一覧。空白、`< > { } [ ] ? * " # % \ ^ | ~ ` $ & , ; : /`、制御文字）。
 /// 単独のサロゲートは JSON の段階で弾かれるので来ない。
 pub fn has_forbidden_name_char(name: &str) -> bool {

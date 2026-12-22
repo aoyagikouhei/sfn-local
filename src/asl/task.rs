@@ -6,7 +6,7 @@ use super::fields::{optional_u64, required_str, result_path, schema, template, u
 use super::path::Path;
 
 /// Task の既定のタイムアウト（ASL の仕様の既定値）。
-pub(super) const DEFAULT_TASK_TIMEOUT_SECONDS: u64 = 99_999_999;
+pub const DEFAULT_TASK_TIMEOUT_SECONDS: u64 = 99_999_999;
 
 #[derive(Debug, Clone)]
 pub struct Task {
@@ -15,7 +15,8 @@ pub struct Task {
     pub result_selector: Option<Value>,
     /// `None` は `ResultPath: null`（結果を捨てて入力をそのまま渡す）。
     pub result_path: Option<Path>,
-    pub timeout_seconds: u64,
+    /// `None` は `TimeoutSeconds` を書いていない（[`DEFAULT_TASK_TIMEOUT_SECONDS`] で動かす）。
+    pub timeout_seconds: Option<u64>,
     pub retry: Vec<Retrier>,
     pub catch: Vec<Catcher>,
 }
@@ -69,8 +70,7 @@ pub(super) fn parse_task(raw: &Map<String, Value>, pointer: &str) -> Result<Task
         parameters,
         result_selector: template(raw, "ResultSelector", pointer)?,
         result_path: result_path(raw, pointer)?,
-        timeout_seconds: optional_u64(raw, "TimeoutSeconds", pointer)?
-            .unwrap_or(DEFAULT_TASK_TIMEOUT_SECONDS),
+        timeout_seconds: optional_u64(raw, "TimeoutSeconds", pointer)?,
         retry: retriers(raw, pointer)?,
         catch: catchers(raw, pointer)?,
     })
