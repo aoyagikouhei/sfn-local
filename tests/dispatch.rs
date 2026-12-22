@@ -10,7 +10,6 @@ const NOT_IMPLEMENTED: &[&str] = &[
     "DeleteStateMachine",
     "StartSyncExecution",
     "StopExecution",
-    "ListExecutions",
     "GetExecutionHistory",
 ];
 
