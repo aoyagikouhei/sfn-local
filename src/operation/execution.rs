@@ -116,7 +116,6 @@ pub(crate) fn start_execution(app: &App, body: &[u8]) -> Response {
                 start_date: execution.start_ms,
             };
             engine::spawn(
-                &app.executions,
                 app.store.clone(),
                 app.lambda.clone(),
                 state_machine,

@@ -1,4 +1,4 @@
-//! 結合テストの足場。本物の `sfn_local::Server` と偽の Lambda（Invoke API）を同じプロセスに立て、素の HTTP で叩く。
+//! 結合テストの足場。本物の `sfn_local::router` と偽の Lambda（Invoke API）を同じプロセスに立て、素の HTTP で叩く。
 
 #![allow(dead_code)] // テストのファイルごとに使うヘルパが違う。
 
@@ -14,7 +14,6 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde_json::{Value, json};
-use sfn_local::Server;
 use sfn_local::config::Config;
 use tokio::net::TcpListener;
 
@@ -26,7 +25,7 @@ pub fn state_machine_arn(name: &str) -> String {
 }
 
 pub struct Harness {
-    server: Server,
+    addr: SocketAddr,
     client: reqwest::Client,
 }
 
@@ -60,15 +59,26 @@ impl HarnessBuilder {
     }
 
     pub async fn start(self) -> Harness {
-        let mut config = Config::default();
-        config.bind_address = "127.0.0.1:0".into();
-        config.region = REGION.into();
-        config.account_id = ACCOUNT_ID.into();
-        config.state_machines_dir = self.state_machines_dir;
-        config.lambda_endpoint = self.lambda_endpoint;
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("待ち受けできる");
+        let addr = listener.local_addr().expect("アドレスを取れる");
+        let config = Config {
+            bind_address: addr.to_string(),
+            region: REGION.into(),
+            account_id: ACCOUNT_ID.into(),
+            state_machines_dir: self.state_machines_dir,
+            lambda_endpoint: self.lambda_endpoint,
+        };
+        let (router, _) = sfn_local::router(config).expect("組み立てられる");
+        tokio::spawn(async move {
+            axum::serve(listener, router)
+                .await
+                .expect("サーバが動き続ける");
+        });
 
         Harness {
-            server: Server::start(config).await.expect("起動できる"),
+            addr,
             client: reqwest::Client::new(),
         }
     }
@@ -83,21 +93,11 @@ impl Harness {
         Self::builder().start().await
     }
 
-    pub fn server(&self) -> &Server {
-        &self.server
-    }
-
-    /// サーバだけを止める。クライアント（つないだままの接続）は返す。
-    pub async fn stop(self) -> reqwest::Client {
-        self.server.stop().await;
-        self.client
-    }
-
     /// `X-Amz-Target` を付けて `POST /` する。`None` ならヘッダを付けない。
     pub async fn post(&self, target: Option<&str>, body: &str) -> Reply {
         let mut request = self
             .client
-            .post(self.server.url())
+            .post(format!("http://{}/", self.addr))
             .header("content-type", "application/x-amz-json-1.0")
             .body(body.to_string());
         if let Some(target) = target {

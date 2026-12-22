@@ -8,13 +8,7 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// ARN に入れるアカウント ID の既定。
 pub const DEFAULT_ACCOUNT_ID: &str = "123456789012";
 
-/// sfn-local の設定。バイナリは環境変数から読む（[`Config::from_env`]）。
-///
-/// コードから使うときは [`Config::default`] を作って要るフィールドだけを書き換える。設定が増えても使う側が
-/// 壊れないよう `#[non_exhaustive]` にしてある。待ち受けの既定はポート固定なので、テストでは `bind_address` に
-/// `127.0.0.1:0`（空いているポート）を入れる。
-#[derive(Debug, Clone)]
-#[non_exhaustive]
+/// sfn-local の設定。すべて環境変数で与える。
 pub struct Config {
     /// HTTP の待ち受けアドレス。
     pub bind_address: String,
@@ -26,19 +20,6 @@ pub struct Config {
     pub state_machines_dir: Option<PathBuf>,
     /// Lambda の Invoke API の接続先（例: `http://localhost:9001`）。
     pub lambda_endpoint: Option<String>,
-}
-
-impl Default for Config {
-    /// 環境変数が 1 つも無いときと同じ設定。
-    fn default() -> Self {
-        Self {
-            bind_address: DEFAULT_BIND_ADDRESS.into(),
-            region: DEFAULT_REGION.into(),
-            account_id: DEFAULT_ACCOUNT_ID.into(),
-            state_machines_dir: None,
-            lambda_endpoint: None,
-        }
-    }
 }
 
 impl Config {
@@ -53,34 +34,32 @@ impl Config {
             other => Ok(other),
         };
 
-        let default = Self::default();
-        let config = Self {
-            bind_address: non_empty("SFN_LOCAL_BIND")?.unwrap_or(default.bind_address),
-            region: non_empty("SFN_LOCAL_REGION")?.unwrap_or(default.region),
-            account_id: non_empty("SFN_LOCAL_ACCOUNT_ID")?.unwrap_or(default.account_id),
-            state_machines_dir: non_empty("SFN_LOCAL_STATE_MACHINES_DIR")?.map(PathBuf::from),
-            lambda_endpoint: non_empty("SFN_LOCAL_LAMBDA_ENDPOINT")?,
-        };
-        config.validate()?;
-        Ok(config)
-    }
-
-    /// 値の形を確かめる。コードで組み立てた設定は `from_lookup` を通らないので、起動のときにも掛ける。
-    pub(crate) fn validate(&self) -> Result<(), String> {
-        let account_id = &self.account_id;
+        let region = non_empty("SFN_LOCAL_REGION")?.unwrap_or_else(|| DEFAULT_REGION.into());
+        let account_id =
+            non_empty("SFN_LOCAL_ACCOUNT_ID")?.unwrap_or_else(|| DEFAULT_ACCOUNT_ID.into());
         if !account_id.chars().all(|c| c.is_ascii_digit()) {
             return Err(format!(
                 "SFN_LOCAL_ACCOUNT_ID: 数字だけで書いてください: {account_id:?}"
             ));
         }
-        if let Some(endpoint) = &self.lambda_endpoint
+
+        let lambda_endpoint = non_empty("SFN_LOCAL_LAMBDA_ENDPOINT")?;
+        if let Some(endpoint) = &lambda_endpoint
             && !endpoint.starts_with("http://")
         {
             return Err(format!(
                 "SFN_LOCAL_LAMBDA_ENDPOINT: http:// で始まる URL を指定してください: {endpoint:?}"
             ));
         }
-        Ok(())
+
+        Ok(Self {
+            bind_address: non_empty("SFN_LOCAL_BIND")?
+                .unwrap_or_else(|| DEFAULT_BIND_ADDRESS.into()),
+            region,
+            account_id,
+            state_machines_dir: non_empty("SFN_LOCAL_STATE_MACHINES_DIR")?.map(PathBuf::from),
+            lambda_endpoint,
+        })
     }
 }
 

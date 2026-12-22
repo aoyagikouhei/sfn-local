@@ -1,7 +1,6 @@
 # Configuration
 
-The binary reads all settings from environment variables. An empty value stops startup. To set them from Rust code instead,
-see [embedding.md](embedding.md).
+All settings come from environment variables. An empty value stops startup.
 
 | Variable | Default | Description |
 |---|---|---|

@@ -1,6 +1,5 @@
 //! 実行エンジン。ステートを順にたどり、Task で Lambda を呼ぶ。実行ごとに 1 つの tokio タスクで動く。
 
-pub mod executions;
 pub mod lambda;
 
 use std::sync::Arc;
@@ -14,7 +13,6 @@ use crate::asl::task::{Catcher, Resource, Retrier, Task};
 use crate::store::{Execution, StateMachine, Status, Store};
 use crate::time::{iso8601, now_millis};
 
-use self::executions::Executions;
 use self::lambda::Lambda;
 
 /// ステートの失敗（`Error` と `Cause`）。
@@ -57,13 +55,12 @@ const NO_CHOICE_MATCHED: &str = "States.NoChoiceMatched";
 
 /// 実行を始める。StartExecution の応答は待たずに返す。
 pub fn spawn(
-    executions: &Executions,
     store: Arc<Store>,
     lambda: Arc<Lambda>,
     state_machine: StateMachine,
     execution: Execution,
 ) {
-    executions.spawn(async move {
+    tokio::spawn(async move {
         let status = run(&lambda, &state_machine, &execution).await;
         store.finish(&execution.arn, status);
     });
