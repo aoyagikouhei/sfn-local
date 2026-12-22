@@ -64,25 +64,6 @@ pub(super) fn parse_task(raw: &Map<String, Value>, pointer: &str) -> Result<Task
         }
     }
 
-    let retry = match raw.get("Retry") {
-        None => Vec::new(),
-        Some(Value::Array(items)) => items
-            .iter()
-            .enumerate()
-            .map(|(i, item)| parse_retrier(item, &format!("{pointer}/Retry/{i}")))
-            .collect::<Result<_, _>>()?,
-        Some(_) => return Err(schema("'Retry' must be an array", pointer)),
-    };
-    let catch = match raw.get("Catch") {
-        None => Vec::new(),
-        Some(Value::Array(items)) => items
-            .iter()
-            .enumerate()
-            .map(|(i, item)| parse_catcher(item, &format!("{pointer}/Catch/{i}")))
-            .collect::<Result<_, _>>()?,
-        Some(_) => return Err(schema("'Catch' must be an array", pointer)),
-    };
-
     Ok(Task {
         resource,
         parameters,
@@ -90,9 +71,35 @@ pub(super) fn parse_task(raw: &Map<String, Value>, pointer: &str) -> Result<Task
         result_path: result_path(raw, pointer)?,
         timeout_seconds: optional_u64(raw, "TimeoutSeconds", pointer)?
             .unwrap_or(DEFAULT_TASK_TIMEOUT_SECONDS),
-        retry,
-        catch,
+        retry: retriers(raw, pointer)?,
+        catch: catchers(raw, pointer)?,
     })
+}
+
+/// `Retry`。Map も使う。
+pub(super) fn retriers(raw: &Map<String, Value>, pointer: &str) -> Result<Vec<Retrier>, String> {
+    match raw.get("Retry") {
+        None => Ok(Vec::new()),
+        Some(Value::Array(items)) => items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| parse_retrier(item, &format!("{pointer}/Retry/{i}")))
+            .collect(),
+        Some(_) => Err(schema("'Retry' must be an array", pointer)),
+    }
+}
+
+/// `Catch`。Map も使う。
+pub(super) fn catchers(raw: &Map<String, Value>, pointer: &str) -> Result<Vec<Catcher>, String> {
+    match raw.get("Catch") {
+        None => Ok(Vec::new()),
+        Some(Value::Array(items)) => items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| parse_catcher(item, &format!("{pointer}/Catch/{i}")))
+            .collect(),
+        Some(_) => Err(schema("'Catch' must be an array", pointer)),
+    }
 }
 
 /// 対応する Task の Resource。コールバック（`.waitForTaskToken`）や `.sync` は未対応。

@@ -43,7 +43,7 @@ Known differences from the real Step Functions.
   prefix ([#28](https://github.com/aoyagikouhei/sfn-local/issues/28)). Where it prints the input or a value from it, it does so
   without spaces.
 - An index past the end of an array was measured only for `$.a[0]` on `[]` in `Parameters`. sfn-local also gives `null` for a
-  non-empty array and in `ResultSelector`, and fails when the path goes on after that index (`$.a[0].b`) or is used in
+  non-empty array and in `ResultSelector` and `ItemSelector`, and fails when the path goes on after that index (`$.a[0].b`) or is used in
   `InputPath`, `OutputPath`, `ErrorPath`, `CausePath`, a `StringEquals` `Variable` or the argument of `States.JsonToString`.
 - Not measured: where a key that `ResultPath` overwrites ends up. sfn-local keeps it in place.
 - Not measured for `Wait`: combining `SecondsPath` with `InputPath`.
@@ -52,3 +52,13 @@ Known differences from the real Step Functions.
   allows them), and whether the real service accepts a filter there.
 - Not measured: the request body when `Payload` of `lambda:invoke` is a string, for example from `States.JsonToString`. sfn-local
   sends it as a JSON string, with quotes.
+- `Map` ([asl.md](asl.md#map)):
+  - child executions and Map Runs are not visible through the API (no `ListMapRuns`, `DescribeMapRun` or `mapRunArn`);
+  - without `MaxConcurrency` all the children start at once. If your local Lambda handles one request at a time, the time a call
+    waits there counts toward the `TimeoutSeconds` of its Task;
+  - when a child fails, the real service may still start another one before it stops (seen once with `MaxConcurrency: 1`);
+    sfn-local starts none;
+  - not measured: `Retry` on a Map state, a failing `ItemSelector` (sfn-local fails the execution with `States.Runtime` before any
+    child starts), the cause for an unresolved `ItemsPath` deeper than `$.a`, `ItemsPath` into `$$`, the message for a state name used
+    twice, whether the generated label in the child's ARN changes between executions (it does in sfn-local), and that ARN for a
+    Map inside a Map.

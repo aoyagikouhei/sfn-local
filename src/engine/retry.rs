@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::asl::definition::State;
 use crate::asl::task::{Catcher, Retrier};
 
 use super::{Failure, RUNTIME, Terminal, apply_result_path};
@@ -15,6 +16,17 @@ pub(super) enum Outcome {
     Done(Value),
     /// Catch の遷移先に渡す値と、その遷移先。
     Caught(Value, String),
+}
+
+impl Outcome {
+    /// ステートの出力と、次のステート。
+    pub(super) fn transition(self, state: &State) -> (Value, Option<String>) {
+        match self {
+            Self::Done(output) => (output, state.next.clone()),
+            // Catch の遷移先には OutputPath を掛けない（ASL の仕様の読み。本物では未実測）。
+            Self::Caught(merged, next) => (merged, Some(next)),
+        }
+    }
 }
 
 /// 1 つのステートの中での、再試行の数え方。

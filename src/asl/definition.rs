@@ -1,7 +1,7 @@
 //! ASL（Amazon States Language）の定義の読み込み。sfn-local が実行できない定義は、読み込みの時点で
 //! `UNSUPPORTED_BY_SFN_LOCAL` として弾く（実行してから途中で止まるより、原因が近い）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
 
@@ -10,6 +10,7 @@ use super::fail::{Fail, parse_fail};
 use super::fields::{
     optional_str, optional_u64, path, required_str, result_path, schema, template, unsupported,
 };
+use super::map::{MapState, parse_map};
 use super::path::Path;
 use super::task::{Task, parse_task};
 use super::wait::{Wait, parse_wait};
@@ -47,6 +48,7 @@ pub enum StateKind {
     Task(Box<Task>),
     Choice(Choice),
     Wait(Wait),
+    Map(Box<MapState>),
     Succeed,
     Fail(Fail),
 }
@@ -62,14 +64,30 @@ pub fn parse(text: &str) -> Result<Definition, String> {
     if root.get("QueryLanguage").and_then(Value::as_str) == Some("JSONata") {
         return Err(unsupported("JSONata", "/QueryLanguage"));
     }
-    Ok(Definition {
+    let definition = Definition {
         timeout_seconds: optional_u64(&root, "TimeoutSeconds", "")?,
         flow: parse_flow(&root, "")?,
-    })
+    };
+    check_unique_names(&definition.flow, &mut HashSet::new())?;
+    Ok(definition)
+}
+
+/// ステート名は、入れ子の中も含めた定義の全体で一意（ASL の仕様。本物の文言は未実測）。
+fn check_unique_names<'a>(flow: &'a Flow, seen: &mut HashSet<&'a str>) -> Result<(), String> {
+    for (name, state) in &flow.states {
+        if !seen.insert(name) {
+            let message = format!("the state name '{name}' is used more than once");
+            return Err(schema(&message, ""));
+        }
+        if let StateKind::Map(map) = &state.kind {
+            check_unique_names(&map.processor, seen)?;
+        }
+    }
+    Ok(())
 }
 
 /// `pointer` は `StartAt` と `States` を持つ object の位置（いちばん外なら空）。
-fn parse_flow(raw: &Map<String, Value>, pointer: &str) -> Result<Flow, String> {
+pub(super) fn parse_flow(raw: &Map<String, Value>, pointer: &str) -> Result<Flow, String> {
     let start_at = required_str(raw, "StartAt", pointer)?;
     let Some(Value::Object(raw_states)) = raw.get("States") else {
         return Err(schema(
@@ -105,6 +123,9 @@ fn parse_flow(raw: &Map<String, Value>, pointer: &str) -> Result<Flow, String> {
             StateKind::Task(task) => {
                 targets.extend(task.catch.iter().map(|catcher| &catcher.next));
             }
+            StateKind::Map(map) => {
+                targets.extend(map.catch.iter().map(|catcher| &catcher.next));
+            }
             StateKind::Choice(choice) => targets.extend(choice.targets()),
             StateKind::Pass { .. }
             | StateKind::Wait(_)
@@ -125,8 +146,9 @@ fn parse_flow(raw: &Map<String, Value>, pointer: &str) -> Result<Flow, String> {
 }
 
 fn parse_state(raw: &Map<String, Value>, pointer: &str) -> Result<State, String> {
+    let is_map = raw.get("Type").and_then(Value::as_str) == Some("Map");
     for field in ["Assign", "Arguments", "Output", "Items", "ItemSelector"] {
-        if raw.contains_key(field) {
+        if raw.contains_key(field) && !(is_map && field == "ItemSelector") {
             return Err(unsupported(&format!("the field '{field}'"), pointer));
         }
     }
@@ -142,7 +164,8 @@ fn parse_state(raw: &Map<String, Value>, pointer: &str) -> Result<State, String>
         "Fail" => StateKind::Fail(parse_fail(raw, pointer)?),
         "Choice" => StateKind::Choice(parse_choice(raw, pointer)?),
         "Wait" => StateKind::Wait(parse_wait(raw, pointer)?),
-        "Parallel" | "Map" => {
+        "Map" => StateKind::Map(Box::new(parse_map(raw, pointer)?)),
+        "Parallel" => {
             return Err(unsupported(
                 &format!("the state type '{kind_name}'"),
                 pointer,

@@ -27,3 +27,5 @@
 - Read `Error` and `Cause` of a `Fail` state from the input with `ErrorPath` and `CausePath` ([docs/asl.md](docs/asl.md#fail)).
 - Add the intrinsic function `States.JsonToString` in `Parameters`, `ResultSelector`, `ErrorPath` and `CausePath` ([docs/asl.md](docs/asl.md#statesjsontostring)).
 - When a `$$` path in `Parameters` or `ResultSelector` does not resolve, the `cause` shows the context object instead of the input, as on the real service.
+- Run Map states in `DISTRIBUTED` mode with `STANDARD` children, including `ItemSelector`, `MaxConcurrency`, `Retry` and `Catch` ([docs/asl.md](docs/asl.md#map)).
+- Reject a definition that uses the same state name twice, including inside `ItemProcessor`.

@@ -1,13 +1,17 @@
 //! コンテキストオブジェクト（`$$`）。
 
 use serde_json::{Value, json};
+use uuid::Uuid;
 
+use crate::arn::execution_arn;
 use crate::store::{Execution, StateMachine};
-use crate::time::iso8601;
+use crate::time::{iso8601, now_millis};
 
 /// コンテキストオブジェクトのうち、1 つの実行の中で変わらないもの。
 pub(super) struct Context<'a> {
     state_machine: &'a StateMachine,
+    /// DISTRIBUTED の Map の子では、ステートマシンの ARN に `/<Label>` が付く。
+    state_machine_id: String,
     arn: String,
     name: String,
     input: Value,
@@ -22,10 +26,26 @@ impl<'a> Context<'a> {
     ) -> Self {
         Self {
             state_machine,
+            state_machine_id: state_machine.arn.clone(),
             arn: execution.arn.clone(),
             name: execution.name.clone(),
             input,
             start_ms: execution.start_ms,
+        }
+    }
+
+    /// DISTRIBUTED の Map の、いま始まる子の実行（2026-12-22 実測）。
+    /// 入れ子の Map で `/<Label>` がどう付くかは未実測で、いちばん内側の `Label` だけを付ける。
+    pub(super) fn child(&self, label: &str, input: Value) -> Self {
+        let state_machine_id = format!("{}/{label}", self.state_machine.arn);
+        let name = Uuid::new_v4().to_string();
+        Self {
+            state_machine: self.state_machine,
+            arn: execution_arn(&state_machine_id, &name),
+            state_machine_id,
+            name,
+            input,
+            start_ms: now_millis(),
         }
     }
 
@@ -39,7 +59,7 @@ impl<'a> Context<'a> {
                 "StartTime": iso8601(self.start_ms),
             },
             "StateMachine": {
-                "Id": self.state_machine.arn,
+                "Id": self.state_machine_id,
                 "Name": self.state_machine.name,
             },
             "State": {

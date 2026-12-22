@@ -1,9 +1,10 @@
-//! 実行エンジン。ステートを順にたどり、Task で Lambda を呼ぶ。実行ごとに 1 つの tokio タスクで動く。Task ステートの実行は `task`、Wait ステートは `wait`、
+//! 実行エンジン。ステートを順にたどり、Task で Lambda を呼ぶ。実行ごとに 1 つの tokio タスクで動く。Task ステートの実行は `task`、Wait ステートは `wait`、Map ステートは `map`、
 //! Retry・Catch は `retry`、コンテキストオブジェクトは `context`。
 
 mod context;
 pub mod executions;
 pub mod lambda;
+mod map;
 mod retry;
 mod task;
 mod wait;
@@ -21,7 +22,7 @@ use crate::time::now_millis;
 use self::context::Context;
 use self::executions::Executions;
 use self::lambda::Lambda;
-use self::retry::Outcome;
+use self::map::run_map;
 use self::task::run_task;
 use self::wait::run_wait;
 
@@ -181,11 +182,12 @@ async fn walk(run: &Run<'_>, flow: &Flow, mut input: Value) -> Result<Value, Ter
                 (output_of(state, merged, &object)?, state.next.clone())
             }
             StateKind::Task(task) => {
-                match run_task(run, task, state, &name, entered_ms, &input).await? {
-                    Outcome::Done(output) => (output, state.next.clone()),
-                    // Catch の遷移先には OutputPath を掛けない（ASL の仕様の読み。本物では未実測）。
-                    Outcome::Caught(merged, next) => (merged, Some(next)),
-                }
+                let outcome = run_task(run, task, state, &name, entered_ms, &input).await?;
+                outcome.transition(state)
+            }
+            StateKind::Map(map) => {
+                let outcome = run_map(run, map, state, &name, entered_ms, &input).await?;
+                outcome.transition(state)
             }
         };
         match next {
@@ -220,6 +222,23 @@ fn select(path: &Option<Path>, value: &Value, context: &Value) -> Result<Value, 
         Some(path) => path.select(value, context).map_err(Failure::runtime),
         None => Ok(json!({})),
     }
+}
+
+/// 結果に ResultSelector・ResultPath・OutputPath を順に掛けて、ステートの出力にする。
+fn finish(
+    state: &State,
+    result_selector: &Option<Value>,
+    result_path: &Option<Path>,
+    input: &Value,
+    result: Value,
+    context: &Value,
+) -> Result<Value, Failure> {
+    let selected = match result_selector {
+        Some(template) => render_template(template, &result, context).map_err(Failure::runtime)?,
+        None => result,
+    };
+    let merged = apply_result_path(result_path, input.clone(), selected)?;
+    output_of(state, merged, context)
 }
 
 /// ResultPath。`null` なら結果を捨てて入力をそのまま渡す。

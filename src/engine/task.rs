@@ -10,7 +10,7 @@ use crate::asl::task::{Resource, Task};
 
 use super::lambda::Lambda;
 use super::retry::{Outcome, Retries, TIMEOUT, catch};
-use super::{Failure, RUNTIME, Run, Terminal, apply_result_path, input_of, output_of};
+use super::{Failure, RUNTIME, Run, Terminal, finish, input_of};
 
 pub(super) async fn run_task(
     run: &Run<'_>,
@@ -40,14 +40,9 @@ pub(super) async fn run_task(
 
         let failure = match attempt {
             Ok(result) => {
-                let selected = match &task.result_selector {
-                    Some(template) => {
-                        render_template(template, &result, &object).map_err(Failure::runtime)?
-                    }
-                    None => result,
-                };
-                let merged = apply_result_path(&task.result_path, input.clone(), selected)?;
-                return Ok(Outcome::Done(output_of(state, merged, &object)?));
+                let (selector, path) = (&task.result_selector, &task.result_path);
+                let output = finish(state, selector, path, input, result, &object)?;
+                return Ok(Outcome::Done(output));
             }
             Err(failure) if failure.error == RUNTIME => return Err(failure.into()),
             Err(failure) => failure,

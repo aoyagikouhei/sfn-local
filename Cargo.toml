@@ -9,6 +9,8 @@ publish = false
 
 [dependencies]
 axum = "0.8.9"
+# Map の子を、別のタスクに切り離さず親の実行のタスクの中で並べて動かす（FuturesUnordered）。
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 # TLS は入れない（Lambda の Invoke API にはローカルの素の HTTP でつなぐ）。
 reqwest = { version = "0.13.5", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
