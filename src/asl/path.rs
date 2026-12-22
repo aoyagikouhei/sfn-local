@@ -46,7 +46,8 @@ impl Path {
             } else if let Some(after) = rest.strip_prefix('.') {
                 let end = after.find(['.', '[']).unwrap_or(after.len());
                 let field = &after[..end];
-                if field.is_empty() || field == "*" {
+                // `(` は `$.a.length()` のような関数。フィールド名として読むと、黙って「無い」になる。
+                if field.is_empty() || field == "*" || field.contains('(') {
                     return Err(format!(
                         "unsupported path (sfn-local supports only field names and array indexes): {text}"
                     ));
@@ -76,17 +77,22 @@ impl Path {
             .all(|segment| matches!(segment, Segment::Field(_)))
     }
 
-    /// `input`（`$$` なら `context`）から値を取り出す。無ければ実行時エラーの文言。
-    pub fn select(&self, input: &Value, context: &Value) -> Result<Value, String> {
-        let mut current = if self.context { context } else { input };
-        for segment in &self.segments {
-            let next = match segment {
+    /// `input`（`$$` なら `context`）から値を探す。無ければ `None`（値が `null` なら「ある」）。
+    pub fn find<'a>(&self, input: &'a Value, context: &'a Value) -> Option<&'a Value> {
+        let root = if self.context { context } else { input };
+        self.segments
+            .iter()
+            .try_fold(root, |current, segment| match segment {
                 Segment::Field(name) => current.get(name.as_str()),
                 Segment::Index(index) => current.get(*index),
-            };
-            current = next.ok_or_else(|| format!("Invalid path '{}': No results", self.text))?;
-        }
-        Ok(current.clone())
+            })
+    }
+
+    /// `find` と同じ値を取り出す。無ければ実行時エラーの文言。
+    pub fn select(&self, input: &Value, context: &Value) -> Result<Value, String> {
+        self.find(input, context)
+            .cloned()
+            .ok_or_else(|| format!("Invalid path '{}': No results", self.text))
     }
 
     /// ResultPath の書き込み。途中のフィールドが無ければ object を作る。
@@ -206,8 +212,31 @@ mod tests {
     }
 
     #[test]
+    fn null_は_ある_として見つかる() {
+        let input = json!({"a": null, "b": []});
+        let find = |text: &str| {
+            Path::parse(text)
+                .unwrap()
+                .find(&input, &Value::Null)
+                .cloned()
+        };
+        assert_eq!(find("$.a"), Some(Value::Null));
+        for text in ["$.c", "$.b[0]", "$.a.x", "$.b.x"] {
+            assert_eq!(find(text), None, "{text}");
+        }
+    }
+
+    #[test]
     fn 対応しないパスは読み込みで弾く() {
-        for text in ["a", "$..a", "$.a[*]", "$.a[?(@.b)]", "$.*", "$."] {
+        for text in [
+            "a",
+            "$..a",
+            "$.a[*]",
+            "$.a[?(@.b)]",
+            "$.*",
+            "$.",
+            "$.a.length()",
+        ] {
             assert!(Path::parse(text).is_err(), "{text}");
         }
     }

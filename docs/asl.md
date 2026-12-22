@@ -8,7 +8,7 @@ failing halfway through an execution.
 
 | Feature | Notes |
 |---|---|
-| States | `Task`, `Pass`, `Succeed`, `Fail` |
+| States | `Task`, `Choice`, `Pass`, `Succeed`, `Fail` |
 | Paths | `InputPath`, `OutputPath`, `ResultPath`, including `null` |
 | Templates | `Parameters`, `ResultSelector` with `.$` fields |
 | JSONPath | reference paths only: `$`, `$.a.b`, `$['a b']`, `$.a[0]`, and the context object `$$` |
@@ -16,12 +16,31 @@ failing halfway through an execution.
 | Errors | `Retry` (`IntervalSeconds`, `MaxAttempts`, `BackoffRate`, `MaxDelaySeconds`), `Catch` (`ResultPath`), `States.ALL`, `States.TaskFailed` |
 | Timeouts | top-level `TimeoutSeconds` (the execution becomes `TIMED_OUT`), Task `TimeoutSeconds` (`States.Timeout`) |
 
+### Choice
+
+`Choices` are evaluated in order and the first match wins; `Default` is used when nothing matches. `Variable` is read
+after `InputPath` and may use the context object. `OutputPath` is applied before the next state.
+
+| Comparison | Matches when |
+|---|---|
+| `StringEquals` | the value is that string. A value that is not a string does not match. |
+| `IsPresent` | the path resolves (`true`) or does not resolve (`false`). `null` is present; `$.failed[0]` of an empty array is not. |
+
+If nothing matches and there is no `Default`, the execution fails with `States.NoChoiceMatched`. If the `Variable` of a
+`StringEquals` does not resolve, it fails with `States.Runtime` even when there is a `Default`. None of this has been
+measured on the real service yet.
+
+Every other comparison, `And` / `Or` / `Not`, and the `...Path` comparisons are rejected when the definition is loaded.
+So are the fields a Choice state cannot have (`Next`, `End`, `Retry`, `Catch`, `Parameters`, `ResultSelector`, `ResultPath`).
+
+### Path errors
+
 A path that does not resolve at runtime fails the execution with `States.Runtime`, which `Retry` and `Catch` do not match.
 
 ## Not supported yet
 
-`Choice`, `Wait`, `Parallel` and `Map` states; intrinsic functions (`States.Format` and friends); JSONata;
-`Assign`; `ErrorPath` / `CausePath` in `Fail`; JSONPath wildcards, filters and `..`; `HeartbeatSeconds` is ignored;
+`Wait`, `Parallel` and `Map` states; `Choice` comparisons other than `StringEquals` and `IsPresent`; intrinsic functions (`States.Format` and friends); JSONata;
+`Assign`; `ErrorPath` / `CausePath` in `Fail`; JSONPath wildcards, filters, functions (`length()`) and `..`; `HeartbeatSeconds` is ignored;
 `JitterStrategy` is ignored.
 
 ## Task resources and Lambda
