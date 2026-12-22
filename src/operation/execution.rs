@@ -109,7 +109,10 @@ pub(crate) fn start_execution(app: &App, body: &[u8]) -> Response {
         status: Status::Running,
     };
 
-    match app.store.start_execution(execution) {
+    match app
+        .store
+        .start_execution(execution, &state_machine.role_arn)
+    {
         Started::New(execution) => {
             let response = StartExecutionResponse {
                 execution_arn: execution.arn.clone(),

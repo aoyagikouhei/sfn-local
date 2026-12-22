@@ -8,6 +8,7 @@ mod constraint;
 mod engine;
 mod error;
 mod handler;
+mod history;
 mod loader;
 mod operation;
 mod request;

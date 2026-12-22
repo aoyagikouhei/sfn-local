@@ -69,6 +69,20 @@ impl Fields {
             Some(_) => Err(ApiError::wrong_type(None)),
         }
     }
+
+    /// `"true"` のような文字列も受け付ける（GetExecutionHistory で実測。`"false"` は未実測で、同じに扱う）。
+    pub fn boolean(&mut self, name: &str) -> Result<Option<bool>, ApiError> {
+        match self.0.remove(name) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Bool(value)) => Ok(Some(value)),
+            // ほかの文字列とほかの型の文言は未実測。
+            Some(Value::String(value)) => {
+                let value = value.parse().map_err(|_| ApiError::wrong_type(None))?;
+                Ok(Some(value))
+            }
+            Some(_) => Err(ApiError::wrong_type(None)),
+        }
+    }
 }
 
 /// serde の `missing field `name`` から項目名を取り出す。

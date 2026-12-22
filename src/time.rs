@@ -13,7 +13,12 @@ pub fn now_millis() -> i64 {
 
 /// `#[serde(serialize_with = "time::epoch_seconds")]` 用。f64 の精度は足りる（epoch ミリ秒は 2^53 に収まる）。
 pub fn epoch_seconds<S: Serializer>(millis: &i64, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.serialize_f64(*millis as f64 / 1000.0)
+    serializer.serialize_f64(seconds(*millis))
+}
+
+/// wire の時刻（epoch 秒の小数）。
+pub fn seconds(millis: i64) -> f64 {
+    millis as f64 / 1000.0
 }
 
 pub fn epoch_seconds_opt<S: Serializer>(

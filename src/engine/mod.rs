@@ -1,5 +1,5 @@
 //! 実行エンジン。ステートを順にたどり、Task で Lambda を呼ぶ。実行ごとに 1 つの tokio タスクで動く。Task ステートの実行は `task`、Wait ステートは `wait`、Map ステートは `map`、
-//! Retry・Catch は `retry`、コンテキストオブジェクトは `context`。
+//! Retry・Catch は `retry`、コンテキストオブジェクトは `context`、履歴の中での現在地は `trail`。
 
 mod context;
 pub mod executions;
@@ -7,6 +7,7 @@ pub mod lambda;
 mod map;
 mod retry;
 mod task;
+mod trail;
 mod wait;
 
 use std::sync::Arc;
@@ -16,6 +17,7 @@ use serde_json::{Value, json};
 
 use crate::asl::definition::{Flow, State, StateKind};
 use crate::asl::path::{Path, render_template};
+use crate::history::Body;
 use crate::store::{Execution, StateMachine, Status, Store};
 use crate::time::now_millis;
 
@@ -24,6 +26,7 @@ use self::executions::Executions;
 use self::lambda::Lambda;
 use self::map::run_map;
 use self::task::run_task;
+use self::trail::Trail;
 use self::wait::run_wait;
 
 /// ステートの失敗（`Error` と `Cause`）。
@@ -74,12 +77,13 @@ pub fn spawn(
         if !store.is_running(&execution.arn) {
             return;
         }
-        let status = run(&lambda, &state_machine, &execution, wait_time_scale).await;
+        let status = run(&store, &lambda, &state_machine, &execution, wait_time_scale).await;
         store.finish(&execution.arn, status);
     });
 }
 
 async fn run(
+    store: &Store,
     lambda: &Lambda,
     state_machine: &StateMachine,
     execution: &Execution,
@@ -92,7 +96,8 @@ async fn run(
         context: Context::new(state_machine, execution, input.clone()),
         wait_time_scale,
     };
-    let walk = walk(&run, &definition.flow, input);
+    let mut trail = Trail::new(store, &execution.arn);
+    let walk = follow(&run, &mut trail, &definition.flow, input);
 
     let result = match definition.timeout_seconds {
         Some(seconds) => match tokio::time::timeout(Duration::from_secs(seconds), walk).await {
@@ -157,61 +162,30 @@ fn scaled(seconds: f64, scale: f64) -> Duration {
     Duration::try_from_secs_f64(seconds * scale).unwrap_or(Duration::MAX)
 }
 
-async fn walk(run: &Run<'_>, flow: &Flow, mut input: Value) -> Result<Value, Terminal> {
+/// Map の子をたどる。子のイベントはまだどこにも残さない。
+async fn walk(run: &Run<'_>, flow: &Flow, input: Value) -> Result<Value, Terminal> {
+    follow(run, &mut Trail::silent(), flow, input).await
+}
+
+/// ステートを順にたどり、入った・出たイベントを `trail` に残す。
+async fn follow(
+    run: &Run<'_>,
+    trail: &mut Trail<'_>,
+    flow: &Flow,
+    mut input: Value,
+) -> Result<Value, Terminal> {
     let mut name = flow.start_at.clone();
     loop {
         // Pass と Choice だけのループには待ちが無い。ここで譲らないと、TimeoutSeconds も、ほかの実行も動かない。
         tokio::task::yield_now().await;
         let state = &flow.states[&name];
         let entered_ms = now_millis();
-        let object = run.context.object(&name, entered_ms, 0);
-        let (output, next) = match &state.kind {
-            StateKind::Fail(fail) => {
-                let (error, cause) = fail.evaluate(&input, &object).map_err(Failure::runtime)?;
-                return Err(Terminal::Failed { error, cause });
-            }
-            StateKind::Succeed => {
-                let effective = input_of(state, &input, &object)?;
-                (output_of(state, effective, &object)?, None)
-            }
-            StateKind::Wait(wait) => {
-                let effective = input_of(state, &input, &object)?;
-                run_wait(run, wait, &effective).await?;
-                (output_of(state, effective, &object)?, state.next.clone())
-            }
-            StateKind::Choice(choice) => {
-                let effective = input_of(state, &input, &object)?;
-                let next = choice
-                    .select(&effective, &object)
-                    .map_err(Failure::runtime)?
-                    .ok_or_else(no_choice_matched)?
-                    .to_string();
-                (output_of(state, effective, &object)?, Some(next))
-            }
-            StateKind::Pass {
-                result,
-                parameters,
-                result_path,
-            } => {
-                let effective = input_of(state, &input, &object)?;
-                let result = match (result, parameters) {
-                    (Some(result), _) => result.clone(),
-                    (None, Some(parameters)) => render_template(parameters, &effective, &object)
-                        .map_err(Failure::runtime)?,
-                    (None, None) => effective,
-                };
-                let merged = apply_result_path(result_path, input.clone(), result)?;
-                (output_of(state, merged, &object)?, state.next.clone())
-            }
-            StateKind::Task(task) => {
-                let outcome = run_task(run, task, state, &name, entered_ms, &input).await?;
-                outcome.transition(state)
-            }
-            StateKind::Map(map) => {
-                let outcome = run_map(run, map, state, &name, entered_ms, &input).await?;
-                outcome.transition(state)
-            }
-        };
+        let state_type = state_type(&state.kind);
+        // 返る `id` が、States.Runtime の Cause の前置き `(entered at the event id #<n>)` の n（2026-12-22 実測。前置きは #28）。
+        trail.record_at(entered_ms, Body::state_entered(state_type, &name, &input));
+        // 失敗したステートからは出ない（`…StateExited` が無い）。
+        let (output, next) = step(run, trail, state, &name, entered_ms, &input).await?;
+        trail.record(Body::state_exited(state_type, &name, &output));
         match next {
             Some(next) => {
                 name = next;
@@ -220,6 +194,79 @@ async fn walk(run: &Run<'_>, flow: &Flow, mut input: Value) -> Result<Value, Ter
             None => return Ok(output),
         }
     }
+}
+
+/// 定義の `Type`。
+fn state_type(kind: &StateKind) -> &'static str {
+    match kind {
+        StateKind::Pass { .. } => "Pass",
+        StateKind::Task(_) => "Task",
+        StateKind::Choice(_) => "Choice",
+        StateKind::Wait(_) => "Wait",
+        StateKind::Map(_) => "Map",
+        StateKind::Succeed => "Succeed",
+        StateKind::Fail(_) => "Fail",
+    }
+}
+
+/// 1 つのステートを動かし、出力と次のステートを返す。
+async fn step(
+    run: &Run<'_>,
+    trail: &mut Trail<'_>,
+    state: &State,
+    name: &str,
+    entered_ms: i64,
+    input: &Value,
+) -> Result<(Value, Option<String>), Terminal> {
+    let object = run.context.object(name, entered_ms, 0);
+    Ok(match &state.kind {
+        StateKind::Fail(fail) => {
+            let (error, cause) = fail.evaluate(input, &object).map_err(Failure::runtime)?;
+            return Err(Terminal::Failed { error, cause });
+        }
+        StateKind::Succeed => {
+            let effective = input_of(state, input, &object)?;
+            (output_of(state, effective, &object)?, None)
+        }
+        StateKind::Wait(wait) => {
+            let effective = input_of(state, input, &object)?;
+            run_wait(run, wait, &effective).await?;
+            (output_of(state, effective, &object)?, state.next.clone())
+        }
+        StateKind::Choice(choice) => {
+            let effective = input_of(state, input, &object)?;
+            let next = choice
+                .select(&effective, &object)
+                .map_err(Failure::runtime)?
+                .ok_or_else(no_choice_matched)?
+                .to_string();
+            (output_of(state, effective, &object)?, Some(next))
+        }
+        StateKind::Pass {
+            result,
+            parameters,
+            result_path,
+        } => {
+            let effective = input_of(state, input, &object)?;
+            let result = match (result, parameters) {
+                (Some(result), _) => result.clone(),
+                (None, Some(parameters)) => {
+                    render_template(parameters, &effective, &object).map_err(Failure::runtime)?
+                }
+                (None, None) => effective,
+            };
+            let merged = apply_result_path(result_path, input.clone(), result)?;
+            (output_of(state, merged, &object)?, state.next.clone())
+        }
+        StateKind::Task(task) => {
+            let outcome = run_task(run, trail, task, state, name, entered_ms, input).await?;
+            outcome.transition(state)
+        }
+        StateKind::Map(map) => {
+            let outcome = run_map(run, map, state, name, entered_ms, input).await?;
+            outcome.transition(state)
+        }
+    })
 }
 
 /// どの規則にも合わず `Default` も無い。`States.NoChoiceMatched` ではなく、Catch でも拾えない（2026-12-22 実測）。
@@ -300,7 +347,7 @@ mod tests {
             start_ms: 0,
             status: Status::Running,
         };
-        store.start_execution(execution.clone());
+        store.start_execution(execution.clone(), "role");
         store.finish(
             "a",
             Status::Aborted {

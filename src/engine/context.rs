@@ -49,6 +49,11 @@ impl<'a> Context<'a> {
         }
     }
 
+    /// リージョン（ARN の 4 つ目の区分）。
+    pub(super) fn region(&self) -> &str {
+        self.state_machine.arn.split(':').nth(3).unwrap_or_default()
+    }
+
     pub(super) fn object(&self, state_name: &str, entered_ms: i64, retry_count: u64) -> Value {
         json!({
             "Execution": {

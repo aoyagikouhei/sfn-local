@@ -200,12 +200,35 @@ impl Harness {
         panic!("10 秒待っても終わらない: {execution_arn}");
     }
 
+    /// 実行のイベントを全部、古いものから返す。
+    pub async fn history(&self, execution_arn: &str) -> Vec<Value> {
+        let body = self
+            .ok(
+                "GetExecutionHistory",
+                json!({ "executionArn": execution_arn, "maxResults": 1000 }),
+            )
+            .await;
+        assert!(body.get("nextToken").is_none(), "1 ページに収まる");
+        body["events"].as_array().unwrap().clone()
+    }
+
     /// 定義を作って、入力を渡して、終わるまで待つ。
     pub async fn run(&self, name: &str, definition: Value, input: Value) -> Value {
         let arn = self.create(name, definition).await;
         let execution_arn = self.start_execution(&arn, input).await;
         self.wait(&execution_arn).await
     }
+}
+
+/// イベントの並びを、実測の記録と同じ `id←previousEventId 種類` の形にする。
+pub fn chain(events: &[Value]) -> Vec<String> {
+    events
+        .iter()
+        .map(|event| {
+            let kind = event["type"].as_str().unwrap();
+            format!("{}←{} {kind}", event["id"], event["previousEventId"])
+        })
+        .collect()
 }
 
 /// 実行が始まってから終わるまでの秒数。引き算の誤差で 0.2 秒が 0.19999… にならないよう、ミリ秒に丸める。
