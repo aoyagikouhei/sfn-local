@@ -70,7 +70,12 @@ pub fn spawn(
     state_machine: StateMachine,
     execution: Execution,
 ) {
-    executions.spawn(async move {
+    let arn = execution.arn.clone();
+    executions.spawn(arn, async move {
+        // StartExecution が実行を Store に入れてからここまでの間に止められていたら、何も動かさない。
+        if !store.is_running(&execution.arn) {
+            return;
+        }
         let status = run(&lambda, &state_machine, &execution).await;
         store.finish(&execution.arn, status);
     });
@@ -246,5 +251,59 @@ fn apply_result_path(path: &Option<Path>, input: Value, result: Value) -> Result
     match path {
         Some(path) => path.assign(input, result).map_err(Failure::runtime),
         None => Ok(input),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    /// StartExecution が実行を Store に入れてからタスクを起こすまでの間に、StopExecution が来たとき。
+    #[tokio::test]
+    async fn 起こす前に止められた実行は何も動かさない() {
+        let store = Arc::new(Store::default());
+        let definition =
+            r#"{"StartAt": "W", "States": {"W": {"Type": "Wait", "Seconds": 600, "End": true}}}"#;
+        let state_machine = StateMachine {
+            arn: "machine".into(),
+            name: "machine".into(),
+            definition_text: definition.into(),
+            definition: Arc::new(crate::asl::parse(definition).unwrap()),
+            role_arn: "role".into(),
+            kind: "STANDARD".into(),
+            creation_ms: 0,
+        };
+        let execution = Execution {
+            arn: "a".into(),
+            state_machine_arn: "machine".into(),
+            name: "a".into(),
+            input: "{}".into(),
+            start_ms: 0,
+            status: Status::Running,
+        };
+        store.start_execution(execution.clone());
+        store.finish(
+            "a",
+            Status::Aborted {
+                stop_ms: 1,
+                error: None,
+                cause: None,
+            },
+        );
+
+        let executions = Executions::default();
+        let lambda = Arc::new(Lambda::new(None, BTreeMap::new()));
+        spawn(&executions, store.clone(), lambda, state_machine, execution);
+
+        // タスクが終わると、持っていた Store を手放す。
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while Arc::strong_count(&store) > 1 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("Wait に入らずに終わる");
     }
 }

@@ -15,7 +15,7 @@ sfn-local speaks the Step Functions `awsJson1.0` protocol: every request is a `P
 | `UpdateStateMachine` | not implemented |
 | `DeleteStateMachine` | not implemented |
 | `StartSyncExecution` | not implemented |
-| `StopExecution` | not implemented |
+| `StopExecution` | supported |
 | `ListExecutions` | supported, except by `mapRunArn` |
 | `GetExecutionHistory` | not implemented |
 
@@ -47,7 +47,22 @@ The execution ARN replaces `:stateMachine:` with `:execution:` and appends the n
 ### DescribeExecution
 
 Keys are omitted rather than set to `null`: `stopDate` only after the execution ends, `output` only for `SUCCEEDED`,
-`error` and `cause` only for `FAILED`. `TIMED_OUT` has neither `error` nor `cause`.
+`error` and `cause` only for `FAILED` and `ABORTED`. `TIMED_OUT` has neither `error` nor `cause`.
+
+### StopExecution
+
+Stops a running execution and returns `{"stopDate": ...}`. The execution becomes `ABORTED`; `DescribeExecution` shows the same
+`stopDate` and the `error` and `cause` that were given (a missing or `null` one has no key, an empty string stays empty).
+
+- When the response arrives, nothing of the execution is running any more: waits of `Wait` and `Retry` end, the children of a `Map`
+  stop, and no new Lambda invocation starts. An invocation already sent is dropped without reading its response, but it is not
+  stopped on the Lambda side.
+- Stopping an execution that has already ended is not an error. It returns the original `stopDate` and changes nothing.
+- The name stays taken: starting an execution with the same name fails with `ExecutionAlreadyExists`, even with the same input.
+- `error` can have up to 256 characters and `cause` up to 32768.
+
+Validation follows the order measured on the real service: the arguments (`ValidationException`), the ARN shape (`InvalidArn`, or
+`AccessDeniedException` for another account), and the execution (`ExecutionDoesNotExist`).
 
 ### ListExecutions
 
@@ -72,9 +87,10 @@ state machine (`StateMachineDoesNotExist`), and `nextToken` (`InvalidToken`).
 Errors are HTTP 400 with `{"__type": "<namespace>#<name>", "message": "..."}`. Service errors use the
 `com.amazonaws.swf.service.v2.model` namespace and `ValidationException` uses `com.amazon.coral.validate`, as the real
 service does. A body that is not a JSON object, or a field of the wrong type, returns `{"__type": "SerializationException"}`.
-`ListExecutions` returns the measured form for a field of the wrong type instead:
+`ListExecutions` and `StopExecution` return the measured form for a field of the wrong type instead:
 `{"__type": "com.amazon.coral.service#SerializationException", "Message": "..."}`, with a capital `M`. For a boolean, an array or an
-object there is no `Message`, because the real text is not measured.
+object there is no `Message`, because the real text is not measured. `AccessDeniedException` has the same namespace and the capital
+`M` too.
 
 A not-implemented operation returns `{"__type": "NotImplemented", "message": "sfn-local: <Operation> is not implemented yet"}`.
 `NotImplemented` is specific to sfn-local; it is a 4xx so that SDKs do not retry.

@@ -41,7 +41,7 @@ pub(crate) async fn dispatch(State(app): State<App>, headers: HeaderMap, body: B
         "StartExecution" => operation::start_execution(&app, &body),
         "StartSyncExecution" => operation::start_sync_execution(&app, &body),
         "DescribeExecution" => operation::describe_execution(&app, &body),
-        "StopExecution" => operation::stop_execution(&app, &body),
+        "StopExecution" => operation::stop_execution(&app, &body).await,
         "ListExecutions" => operation::list_executions(&app, &body),
         "GetExecutionHistory" => operation::get_execution_history(&app, &body),
         _ => unknown_operation(),

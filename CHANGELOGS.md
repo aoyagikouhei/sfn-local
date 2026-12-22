@@ -32,3 +32,4 @@
 - Run Map states in `DISTRIBUTED` mode with `STANDARD` children, including `ItemSelector`, `MaxConcurrency`, `Retry` and `Catch` ([docs/asl.md](docs/asl.md#map)).
 - Reject a definition that uses the same state name twice, including inside `ItemProcessor`.
 - Reject several names in one bracket (`$['a','b']`) when loading instead of reading them as a single field name.
+- Add `StopExecution`: the execution becomes `ABORTED`, its waits, `Map` children and retries stop, and no new Lambda invocation starts ([docs/api.md](docs/api.md#stopexecution)).

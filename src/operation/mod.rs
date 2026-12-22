@@ -3,12 +3,14 @@
 mod execution;
 mod list_executions;
 mod state_machine;
+mod stop_execution;
 
 use axum::response::Response;
 
 pub(crate) use execution::{describe_execution, start_execution};
 pub(crate) use list_executions::list_executions;
 pub(crate) use state_machine::{create_state_machine, describe_state_machine, list_state_machines};
+pub(crate) use stop_execution::stop_execution;
 
 use crate::handler::App;
 use crate::response::error;
@@ -38,6 +40,5 @@ stub_operations! {
     update_state_machine => "UpdateStateMachine",
     delete_state_machine => "DeleteStateMachine",
     start_sync_execution => "StartSyncExecution",
-    stop_execution => "StopExecution",
     get_execution_history => "GetExecutionHistory",
 }

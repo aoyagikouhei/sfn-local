@@ -160,7 +160,7 @@ struct DescribeExecutionResponse {
     /// SUCCEEDED だけ。
     #[serde(skip_serializing_if = "Option::is_none")]
     output: Option<String>,
-    /// FAILED だけ。TIMED_OUT は error も cause も返さない（2026-09-08 実測）。
+    /// FAILED と ABORTED だけ。TIMED_OUT は error も cause も返さない（2026-09-08 実測）。
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -195,7 +195,7 @@ pub(crate) fn describe_execution(app: &App, body: &[u8]) -> Response {
     match execution.status {
         Status::Running | Status::TimedOut { .. } => {}
         Status::Succeeded { output, .. } => response.output = Some(output),
-        Status::Failed { error, cause, .. } => {
+        Status::Failed { error, cause, .. } | Status::Aborted { error, cause, .. } => {
             response.error = error;
             response.cause = cause;
         }
