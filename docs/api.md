@@ -21,6 +21,9 @@ sfn-local speaks the Step Functions `awsJson1.0` protocol: every request is a `P
 
 State machines and executions live in memory and are lost on restart.
 
+The binary stops at once with exit status 0 on `SIGTERM` (`docker stop`) or `SIGINT` (Ctrl-C). It does not wait for running
+executions; a Lambda invocation already sent is not stopped on the Lambda side.
+
 ### CreateStateMachine
 
 - Creating the same name again with the same definition and role returns the existing state machine; a different

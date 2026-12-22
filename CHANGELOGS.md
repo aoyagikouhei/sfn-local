@@ -23,3 +23,4 @@
 - Reject unknown fields in a `Choice` state instead of ignoring them.
 - In `Parameters` and `ResultSelector`, an index past the end of an array gives `null` instead of failing.
 - Keep object keys in input order instead of sorting them. This enables `preserve_order` of `serde_json`, also in a crate that embeds sfn-local ([docs/embedding.md](docs/embedding.md)).
+- Stop at once with exit status 0 on `SIGTERM` (`docker stop`) and `SIGINT` (Ctrl-C), without waiting for running executions.
