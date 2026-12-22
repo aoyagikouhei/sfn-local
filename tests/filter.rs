@@ -87,13 +87,43 @@ async fn result_selector_でも入れ子のフィールドで選べる() {
     );
 }
 
+/// 2026-12-22 実測の入力と結果（`cause` の頭の「An error occurred while …」は sfn-local では付けない）。
 #[tokio::test]
-async fn 配列でない値と無いパスへのフィルタは_states_runtime_で失敗する() {
+async fn フィルタを掛ける値が配列でないとき() {
     let harness = Harness::start().await;
-    for (i, input) in [
-        json!({}),
-        json!({"results": null}),
-        json!({"results": {"status": "failed"}}),
+    for (i, (input, expected)) in [
+        (json!({"x": 1}), json!([])),
+        (
+            json!({"results": {"name": "n", "status": "failed"}}),
+            json!([{"name": "n", "status": "failed"}]),
+        ),
+        (
+            json!({"results": {"k": {"name": "n", "status": "failed"}}}),
+            json!([]),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let described = harness
+            .run(&format!("other-{i}"), pass(FAILED), input)
+            .await;
+        assert_eq!(output(&described), json!({"found": expected}), "{i}");
+    }
+
+    for (i, (input, cause)) in [
+        (
+            json!({"results": null}),
+            r#"The JSONPath '$.results[?(@.status=='failed')]' specified for the field 'found.$' could not be found in the input '{"results":null}'"#,
+        ),
+        (
+            json!({"results": "failed"}),
+            r#"The JSONPath '$.results[?(@.status=='failed')]' specified for the field 'found.$' could not be found in the input '{"results":"failed"}'"#,
+        ),
+        (
+            json!({"results": [1, "failed", null, {"status": 1}, {"status": "failed"}]}),
+            "Invalid comparison between different data types: $.results[?(@.status=='failed')]",
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -103,6 +133,7 @@ async fn 配列でない値と無いパスへのフィルタは_states_runtime_�
             .await;
         assert_eq!(described["status"], "FAILED", "{described}");
         assert_eq!(described["error"], "States.Runtime", "{described}");
+        assert_eq!(described["cause"], cause);
     }
 }
 
@@ -110,14 +141,33 @@ async fn 配列でない値と無いパスへのフィルタは_states_runtime_�
 async fn テンプレートの外ではフィルタを断る() {
     let harness = Harness::start().await;
     let filter = "$.a[?(@.s=='x')]";
-    for state in [
-        json!({"Type": "Pass", "ResultPath": filter, "End": true}),
-        json!({"Type": "Pass", "InputPath": filter, "End": true}),
-        json!({"Type": "Pass", "OutputPath": filter, "End": true}),
-        json!({"Type": "Choice", "Choices": [{"Variable": filter, "IsPresent": true, "Next": "S"}]}),
+    // 本物は InputPath・OutputPath のフィルタを通し、Variable は参照パスでないとして断る（2026-12-22 実測）。
+    for (state, prefix) in [
+        (
+            json!({"Type": "Pass", "InputPath": filter, "End": true}),
+            "UNSUPPORTED_BY_SFN_LOCAL",
+        ),
+        (
+            json!({"Type": "Pass", "OutputPath": filter, "End": true}),
+            "UNSUPPORTED_BY_SFN_LOCAL",
+        ),
+        (
+            json!({"Type": "Pass", "ResultPath": filter, "End": true}),
+            "SCHEMA_VALIDATION_FAILED",
+        ),
+        (
+            json!({"Type": "Choice", "Choices": [{"Variable": filter, "IsPresent": true, "Next": "S"}]}),
+            "SCHEMA_VALIDATION_FAILED",
+        ),
+        (
+            json!({"Type": "Pass", "InputPath": "a", "End": true}),
+            "SCHEMA_VALIDATION_FAILED",
+        ),
     ] {
         let message = rejected(&harness, state.clone()).await;
-        assert!(message.contains("unsupported path"), "{state}: {message}");
+        let expected = format!("Invalid State Machine Definition: '{prefix}: ");
+        assert!(message.starts_with(&expected), "{state}: {message}");
+        assert!(message.contains(" at /States/S/"), "{state}: {message}");
     }
 }
 

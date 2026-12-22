@@ -101,21 +101,13 @@ impl Path {
 
     /// `find` と同じ値を取り出す。無ければ実行時エラーの文言。
     pub fn select(&self, input: &Value, context: &Value) -> Result<Value, String> {
-        self.lookup(input, context).cloned()
-    }
-
-    pub(super) fn lookup<'a>(
-        &self,
-        input: &'a Value,
-        context: &'a Value,
-    ) -> Result<&'a Value, String> {
         self.find(input, context)
-            .ok_or_else(|| self.error("No results"))
+            .cloned()
+            .ok_or_else(|| format!("Invalid path '{}': No results", self.text))
     }
 
-    /// 実行時エラーの文言。
-    pub(super) fn error(&self, reason: &str) -> String {
-        format!("Invalid path '{}': {reason}", self.text)
+    pub(super) fn text(&self) -> &str {
+        &self.text
     }
 
     /// ResultPath の書き込み。途中のフィールドが無ければ object を作る。
@@ -168,7 +160,7 @@ pub(super) enum TemplateValue {
 }
 
 impl TemplateValue {
-    /// エラーが `unsupported` か `intrinsic` で始まるものは、`definition::template` が未対応として扱う。
+    /// エラーが `unsupported` か `intrinsic` で始まるものは、`definition::prefix` が未対応として扱う。
     pub(super) fn parse(text: &str) -> Result<Self, String> {
         if text.starts_with("States.") {
             return Err("intrinsic functions are not supported by sfn-local yet".into());
@@ -179,9 +171,10 @@ impl TemplateValue {
         }
     }
 
-    pub(super) fn evaluate(&self, input: &Value, context: &Value) -> Result<Value, String> {
+    /// 値が見つからなければ `None`。
+    pub(super) fn evaluate(&self, input: &Value, context: &Value) -> Result<Option<Value>, String> {
         match self {
-            Self::Path(path) => path.select(input, context),
+            Self::Path(path) => Ok(path.find(input, context).cloned()),
             Self::Filter(filter) => filter.select(input, context),
         }
     }
@@ -222,7 +215,14 @@ pub fn render_template(template: &Value, input: &Value, context: &Value) -> Resu
             for (key, value) in map {
                 match (key.strip_suffix(".$"), value) {
                     (Some(name), Value::String(text)) => {
-                        let value = TemplateValue::parse(text)?.evaluate(input, context)?;
+                        // 文言は 2026-12-22 実測。本物は入力を空白つき（`{"a": 1}`）で出す。
+                        let value = TemplateValue::parse(text)?
+                            .evaluate(input, context)?
+                            .ok_or_else(|| {
+                                format!(
+                                    "The JSONPath '{text}' specified for the field '{key}' could not be found in the input '{input}'"
+                                )
+                            })?;
                         out.insert(name.to_string(), value);
                     }
                     _ => {
@@ -315,6 +315,15 @@ mod tests {
         assert_eq!(
             render_template(&template, &input, &ctx).unwrap(),
             json!({"FunctionName": "f", "Payload": {"k": 1}, "Nested": [{"Name": "run"}]})
+        );
+    }
+
+    #[test]
+    fn テンプレートで見つからないパスの文言() {
+        let template = json!({"n": {"r.$": "$.a.b"}});
+        assert_eq!(
+            render_template(&template, &json!({"a": 1}), &json!({})).unwrap_err(),
+            r#"The JSONPath '$.a.b' specified for the field 'r.$' could not be found in the input '{"a":1}'"#
         );
     }
 

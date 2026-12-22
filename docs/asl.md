@@ -41,15 +41,21 @@ A template field can select array elements with `[?(@.field=='value')]` at the e
 
 - The left side is a field name after `@`, which may be nested (`@.Payload.status`, `@['a b']`). The right side is a string
   in single quotes without `\`. Spaces are allowed around `==` and just inside the parentheses.
-- An element that does not have the field, or whose value is not a string, does not match.
+- An element that does not have the field does not match.
 - If nothing matches the result is `[]`, and a single match is still an array.
-- If the path before the filter does not resolve, or its value is not an array, the execution fails with `States.Runtime`.
+- If the path before the filter does not resolve, the result is `[]`.
+- If its value is an object, the object itself is tested as a single element.
+- If its value is anything else (`null`, a string, a number, a boolean), the execution fails with `States.Runtime`.
+- If an element has the field but its value is not a string, the execution fails with `States.Runtime`
+  (`Invalid comparison between different data types`).
 
-The last two, and never matching a non-string value (the number `1` and `'1'`), have not been measured on the real service yet.
+These follow a measurement of the real service (2026-12-22), except for these guesses: the type error was
+measured only with an array mixing several kinds of elements, so which of them caused it is an assumption; a number or a
+boolean before the filter, and a path that breaks before its last field, were not measured.
 
 Every other filter (other operators, `&&` / `||`, numbers, wildcards, `..`, a path after the filter) is rejected when the
-definition is loaded. sfn-local also rejects filters in
-`InputPath`, `OutputPath` and `Variable`. `ResultPath` can never have one, because ASL requires a reference path there.
+definition is loaded. So are filters in `InputPath` and `OutputPath`, which the real service accepts. `Variable` and
+`ResultPath` take reference paths, which cannot have a filter.
 
 ### Path errors
 

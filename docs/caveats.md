@@ -17,5 +17,6 @@ Known differences from the real Step Functions.
   `Lambda.SdkClientException`), not applying `OutputPath` when a `Catch` transitions,
   the messages for rejected `Choice` states, and how `Choice` runs: a non-string value never matching `StringEquals`,
   `null` counting as present, the cause of `States.NoChoiceMatched`, and `States.Runtime` for an unresolved `Variable`,
-  and how JSONPath filters run: `[]` when nothing matches, an array for a single match, a non-string value never matching,
-  and `States.Runtime` when the filtered value is not an array.
+  and which elements make a [JSONPath filter](asl.md#filters) fail with a type error.
+- The `cause` of a path or filter failure in `Parameters` and `ResultSelector` has no
+  `An error occurred while executing the state ...` prefix, and prints the input without spaces.
