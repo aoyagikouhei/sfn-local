@@ -18,7 +18,8 @@ Known differences from the real Step Functions.
   - for a rejected definition, the real service lists every error and writes positions as `Choices[0]`; sfn-local reports
     the first error and writes `Choices/0`;
   - `$$.State.RetryCount` does not exist in a `Pass` state on the real service, and `$$.Execution.RedriveCount` does not
-    exist in sfn-local;
+    exist in sfn-local. In `$$.Execution`, `StartTime` comes before `Name` on the real service and last in sfn-local, which
+    shows where the whole object is written, as in the `cause` for an unresolved `$$` path;
   - when the input passes through unchanged (for example `Wait` or `Succeed`), the real `output` keeps the spaces of the
     input string, while sfn-local always writes JSON without spaces. The `cause` of `States.Runtime` differs in the same way where
     it prints the input or a value from it.
