@@ -6,9 +6,7 @@ use std::collections::HashMap;
 use serde_json::{Map, Value};
 
 use super::path::{Path, validate_template};
-
-/// Task の既定のタイムアウト（ASL の仕様の既定値）。
-const DEFAULT_TASK_TIMEOUT_SECONDS: u64 = 99_999_999;
+use super::task::{Task, parse_task};
 
 #[derive(Debug, Clone)]
 pub struct Definition {
@@ -40,42 +38,6 @@ pub enum StateKind {
         error: Option<String>,
         cause: Option<String>,
     },
-}
-
-#[derive(Debug, Clone)]
-pub struct Task {
-    pub resource: Resource,
-    pub parameters: Option<Value>,
-    pub result_selector: Option<Value>,
-    /// `None` は `ResultPath: null`（結果を捨てて入力をそのまま渡す）。
-    pub result_path: Option<Path>,
-    pub timeout_seconds: u64,
-    pub retry: Vec<Retrier>,
-    pub catch: Vec<Catcher>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Resource {
-    /// `arn:aws:states:::lambda:invoke`（最適化された統合）。結果は `Payload` などで包まれる。
-    LambdaInvoke,
-    /// Lambda の関数の ARN を直に書いたもの。結果は関数の戻り値そのもの。
-    LambdaFunction(String),
-}
-
-#[derive(Debug, Clone)]
-pub struct Retrier {
-    pub error_equals: Vec<String>,
-    pub interval_seconds: u64,
-    pub max_attempts: u64,
-    pub backoff_rate: f64,
-    pub max_delay_seconds: Option<u64>,
-}
-
-#[derive(Debug, Clone)]
-pub struct Catcher {
-    pub error_equals: Vec<String>,
-    pub next: String,
-    pub result_path: Option<Path>,
 }
 
 /// 読み込みの失敗。文言は `Invalid State Machine Definition: '<ここ>'` の括弧の中に入る。
@@ -206,120 +168,12 @@ fn parse_state(raw: &Map<String, Value>, pointer: &str) -> Result<State, String>
     })
 }
 
-fn parse_task(raw: &Map<String, Value>, pointer: &str) -> Result<Task, String> {
-    let resource_text = required_str(raw, "Resource", pointer)?;
-    let resource = resource(&resource_text)
-        .ok_or_else(|| unsupported(&format!("the resource '{resource_text}'"), pointer))?;
-    let parameters = template(raw, "Parameters", pointer)?;
-    if resource == Resource::LambdaInvoke {
-        let has_function = parameters
-            .as_ref()
-            .and_then(Value::as_object)
-            .is_some_and(|map| {
-                map.contains_key("FunctionName") || map.contains_key("FunctionName.$")
-            });
-        if !has_function {
-            return Err(schema(
-                "the field 'FunctionName' is required in 'Parameters'",
-                pointer,
-            ));
-        }
-    }
-
-    let retry = match raw.get("Retry") {
-        None => Vec::new(),
-        Some(Value::Array(items)) => items
-            .iter()
-            .enumerate()
-            .map(|(i, item)| parse_retrier(item, &format!("{pointer}/Retry/{i}")))
-            .collect::<Result<_, _>>()?,
-        Some(_) => return Err(schema("'Retry' must be an array", pointer)),
-    };
-    let catch = match raw.get("Catch") {
-        None => Vec::new(),
-        Some(Value::Array(items)) => items
-            .iter()
-            .enumerate()
-            .map(|(i, item)| parse_catcher(item, &format!("{pointer}/Catch/{i}")))
-            .collect::<Result<_, _>>()?,
-        Some(_) => return Err(schema("'Catch' must be an array", pointer)),
-    };
-
-    Ok(Task {
-        resource,
-        parameters,
-        result_selector: template(raw, "ResultSelector", pointer)?,
-        result_path: result_path(raw, pointer)?,
-        timeout_seconds: optional_u64(raw, "TimeoutSeconds", pointer)?
-            .unwrap_or(DEFAULT_TASK_TIMEOUT_SECONDS),
-        retry,
-        catch,
-    })
-}
-
-/// 対応する Task の Resource。コールバック（`.waitForTaskToken`）や `.sync` は未対応。
-fn resource(text: &str) -> Option<Resource> {
-    let parts: Vec<&str> = text.split(':').collect();
-    match parts.as_slice() {
-        ["arn", _, "states", "", "", "lambda", "invoke"] => Some(Resource::LambdaInvoke),
-        ["arn", _, "lambda", _, _, "function", _, ..] if parts.len() <= 8 => {
-            Some(Resource::LambdaFunction(text.to_string()))
-        }
-        _ => None,
-    }
-}
-
-fn parse_retrier(raw: &Value, pointer: &str) -> Result<Retrier, String> {
-    let Value::Object(raw) = raw else {
-        return Err(schema("a retrier must be a JSON object", pointer));
-    };
-    Ok(Retrier {
-        error_equals: error_equals(raw, pointer)?,
-        interval_seconds: optional_u64(raw, "IntervalSeconds", pointer)?.unwrap_or(1),
-        max_attempts: optional_u64(raw, "MaxAttempts", pointer)?.unwrap_or(3),
-        backoff_rate: match raw.get("BackoffRate") {
-            None => 2.0,
-            Some(value) => value
-                .as_f64()
-                .filter(|rate| *rate >= 1.0)
-                .ok_or_else(|| schema("'BackoffRate' must be a number >= 1.0", pointer))?,
-        },
-        max_delay_seconds: optional_u64(raw, "MaxDelaySeconds", pointer)?,
-    })
-}
-
-fn parse_catcher(raw: &Value, pointer: &str) -> Result<Catcher, String> {
-    let Value::Object(raw) = raw else {
-        return Err(schema("a catcher must be a JSON object", pointer));
-    };
-    Ok(Catcher {
-        error_equals: error_equals(raw, pointer)?,
-        next: required_str(raw, "Next", pointer)?,
-        result_path: result_path(raw, pointer)?,
-    })
-}
-
-fn error_equals(raw: &Map<String, Value>, pointer: &str) -> Result<Vec<String>, String> {
-    let names: Option<Vec<String>> =
-        raw.get("ErrorEquals")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| item.as_str().map(str::to_string))
-                    .collect()
-            });
-    match names {
-        Some(names) if !names.is_empty() => Ok(names),
-        _ => Err(schema(
-            "'ErrorEquals' must be a non-empty array of strings",
-            pointer,
-        )),
-    }
-}
-
 /// InputPath・OutputPath。無ければ `$`、`null` なら `None`（`{}` を渡す）。
-fn path(raw: &Map<String, Value>, field: &str, pointer: &str) -> Result<Option<Path>, String> {
+pub(super) fn path(
+    raw: &Map<String, Value>,
+    field: &str,
+    pointer: &str,
+) -> Result<Option<Path>, String> {
     match raw.get(field) {
         None => Ok(Some(Path::parse("$").expect("$ は読める"))),
         Some(Value::Null) => Ok(None),
@@ -333,7 +187,7 @@ fn path(raw: &Map<String, Value>, field: &str, pointer: &str) -> Result<Option<P
     }
 }
 
-fn result_path(raw: &Map<String, Value>, pointer: &str) -> Result<Option<Path>, String> {
+pub(super) fn result_path(raw: &Map<String, Value>, pointer: &str) -> Result<Option<Path>, String> {
     let path = path(raw, "ResultPath", pointer)?;
     if let Some(path) = &path
         && (path.is_context() || !path.is_fields_only())
@@ -346,7 +200,11 @@ fn result_path(raw: &Map<String, Value>, pointer: &str) -> Result<Option<Path>, 
     Ok(path)
 }
 
-fn template(raw: &Map<String, Value>, field: &str, pointer: &str) -> Result<Option<Value>, String> {
+pub(super) fn template(
+    raw: &Map<String, Value>,
+    field: &str,
+    pointer: &str,
+) -> Result<Option<Value>, String> {
     let Some(value) = raw.get(field) else {
         return Ok(None);
     };
@@ -360,7 +218,11 @@ fn template(raw: &Map<String, Value>, field: &str, pointer: &str) -> Result<Opti
     Ok(Some(value.clone()))
 }
 
-fn required_str(raw: &Map<String, Value>, field: &str, pointer: &str) -> Result<String, String> {
+pub(super) fn required_str(
+    raw: &Map<String, Value>,
+    field: &str,
+    pointer: &str,
+) -> Result<String, String> {
     optional_str(raw, field, pointer)?
         .ok_or_else(|| schema(&format!("the field '{field}' is required"), pointer))
 }
@@ -377,7 +239,7 @@ fn optional_str(
     }
 }
 
-fn optional_u64(
+pub(super) fn optional_u64(
     raw: &Map<String, Value>,
     field: &str,
     pointer: &str,
@@ -393,19 +255,20 @@ fn optional_u64(
     }
 }
 
-fn schema(message: &str, pointer: &str) -> String {
+pub(super) fn schema(message: &str, pointer: &str) -> String {
     let at = if pointer.is_empty() { "/" } else { pointer };
     format!("SCHEMA_VALIDATION_FAILED: {message} at {at}")
 }
 
 /// 本物は受け付けるが sfn-local がまだ実行できないもの。本物には無い前置き。
-fn unsupported(what: &str, pointer: &str) -> String {
+pub(super) fn unsupported(what: &str, pointer: &str) -> String {
     let at = if pointer.is_empty() { "/" } else { pointer };
     format!("UNSUPPORTED_BY_SFN_LOCAL: {what} is not supported by sfn-local yet at {at}")
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::task::{DEFAULT_TASK_TIMEOUT_SECONDS, Resource};
     use super::*;
 
     #[test]
@@ -481,19 +344,5 @@ mod tests {
             let error = parse(text).unwrap_err();
             assert!(error.contains(expected), "{text}: {error}");
         }
-    }
-
-    #[test]
-    fn lambda_の関数の_arn_を直に書いた_resource_を読む() {
-        assert_eq!(
-            resource("arn:aws:lambda:us-east-1:123456789012:function:example:live"),
-            Some(Resource::LambdaFunction(
-                "arn:aws:lambda:us-east-1:123456789012:function:example:live".into()
-            ))
-        );
-        assert_eq!(
-            resource("arn:aws:states:::lambda:invoke.waitForTaskToken"),
-            None
-        );
     }
 }

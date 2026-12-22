@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::asl::definition::{Catcher, Definition, Resource, Retrier, State, StateKind, Task};
+use crate::asl::definition::{Definition, State, StateKind};
 use crate::asl::path::{Path, render_template};
+use crate::asl::task::{Catcher, Resource, Retrier, Task};
 use crate::store::{Execution, StateMachine, Status, Store};
 use crate::time::{iso8601, now_millis};
 
