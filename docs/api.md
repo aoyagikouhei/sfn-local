@@ -17,7 +17,7 @@ sfn-local speaks the Step Functions `awsJson1.0` protocol: every request is a `P
 | `StartSyncExecution` | not implemented |
 | `StopExecution` | supported |
 | `ListExecutions` | supported, except by `mapRunArn` |
-| `GetExecutionHistory` | not implemented |
+| `GetExecutionHistory` | supported |
 
 State machines and executions live in memory and are lost on restart.
 
@@ -82,12 +82,37 @@ Returns the executions of `stateMachineArn`, the most recently started first. Ea
 Validation follows the order measured on the real service: the arguments (`ValidationException`), the ARN shape (`InvalidArn`), the
 state machine (`StateMachineDoesNotExist`), and `nextToken` (`InvalidToken`).
 
+### GetExecutionHistory
+
+Returns the events of an execution, the oldest first. A running execution gives the events so far. The event types, their order, `id`,
+`previousEventId` and the details follow what was measured on the real service.
+
+| Part of the execution | Events |
+|---|---|
+| Start and end | `ExecutionStarted`, then `ExecutionSucceeded`, `ExecutionFailed`, `ExecutionTimedOut` or `ExecutionAborted` |
+| Every state | `<Type>StateEntered` and `<Type>StateExited`. A state that fails the execution has no `Exited` event; one that moves on through `Catch` has |
+| Task with `lambda:invoke` | `TaskScheduled`, `TaskStarted`, then `TaskSucceeded`, `TaskFailed` or `TaskTimedOut`, once for every attempt |
+| Task with a function ARN | the same with `LambdaFunction` instead of `Task` (`LambdaFunctionScheduled`, ...) |
+| Map | `MapStateStarted`, then `MapStateSucceeded` or `MapStateFailed` |
+| Map, `INLINE` | also `MapIterationStarted`, then `MapIterationSucceeded` or `MapIterationFailed`, and the events of the states in each child |
+| Map, `DISTRIBUTED` | also `MapRunStarted`, then `MapRunSucceeded` or `MapRunFailed`. The children are other executions, so their events are not here |
+
+- `reverseOrder: true` returns the newest first. `id` and `previousEventId` stay the same.
+- `maxResults`: 0 to 1000. Without it, or with `0`, a page has up to 100 events.
+- `nextToken` is present only when there is more. `maxResults` and `includeExecutionData` may change between pages; another
+  `reverseOrder` or another execution fails with `InvalidToken`.
+- `includeExecutionData: false` removes `input`, `output`, `inputDetails` and `outputDetails`. The `parameters` of `TaskScheduled` and
+  the `error` and `cause` of failures stay.
+
+Validation follows the order measured on the real service: the arguments (`ValidationException`), the ARN shape (`InvalidArn`, or
+`AccessDeniedException` for another account), the execution (`ExecutionDoesNotExist`), and `nextToken` (`InvalidToken`).
+
 ## Errors
 
 Errors are HTTP 400 with `{"__type": "<namespace>#<name>", "message": "..."}`. Service errors use the
 `com.amazonaws.swf.service.v2.model` namespace and `ValidationException` uses `com.amazon.coral.validate`, as the real
 service does. A body that is not a JSON object, or a field of the wrong type, returns `{"__type": "SerializationException"}`.
-`ListExecutions` and `StopExecution` return the measured form for a field of the wrong type instead:
+`ListExecutions`, `StopExecution` and `GetExecutionHistory` return the measured form for a field of the wrong type instead:
 `{"__type": "com.amazon.coral.service#SerializationException", "Message": "..."}`, with a capital `M`. For a boolean, an array or an
 object there is no `Message`, because the real text is not measured. `AccessDeniedException` has the same namespace and the capital
 `M` too.

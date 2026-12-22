@@ -29,10 +29,12 @@ Known differences from the real Step Functions.
     context: stateMachine`) and also covers another service, another region or a missing execution name; another account is an
     `AccessDeniedException`; an empty or too long ARN is a `ValidationException`;
   - a field of the wrong type returns `com.amazon.coral.service#SerializationException` with a `Message`; in sfn-local only
-    `ListExecutions` and `StopExecution` do so;
+    `ListExecutions`, `StopExecution` and `GetExecutionHistory` do so;
   - for a `Timestamp` that is not an RFC 3339 time, the real message says so; sfn-local rejects every `Timestamp` as unsupported;
   - the message for a state with neither `Next` nor `End`.
 - There is no 25,000-event limit on an execution, so a loop that never ends runs forever unless the definition has `TimeoutSeconds`.
+  Its history is kept in memory with the input and output of every state, so memory use keeps growing until the execution is
+  stopped; the history of an ended execution stays until the server stops.
 - Not measured on the real service, so sfn-local follows the documentation or the same protocol elsewhere:
   `CreateStateMachine` validation order and messages, `SerializationException` for a body that is not JSON,
   `UnknownOperationException`, the Lambda error names for non-function failures (`Lambda.ServiceException`,
@@ -71,6 +73,22 @@ Known differences from the real Step Functions.
   - not measured: stopping a `TIMED_OUT` execution (sfn-local returns its `stopDate`, as for the other ended ones), which error comes
     first when several parts of the ARN are wrong, an ARN that ends with an empty execution name, the order of messages when several
     arguments are wrong, and whether the length limits count characters outside ASCII as one.
+- `GetExecutionHistory`:
+  - the events of the children of a `DISTRIBUTED` Map are not kept anywhere, and the `mapRunArn` in `MapRunStarted` has the real shape
+    but no operation accepts it;
+  - `output` of `TaskSucceeded` has no `SdkHttpMetadata` or `SdkResponseMetadata`, and `input` and `output` are written without spaces,
+    except the `input` of `ExecutionStarted`, which is the string that was given;
+  - an execution of an `EXPRESS` state machine has a history, for the same reason as in `StopExecution`;
+  - not measured: the default page size (sfn-local uses the documented 100), when `truncated` becomes `true` (always `false` in
+    sfn-local), other fields of `TaskScheduled`, `"false"` as a string for a boolean, and the message for a value that is not a boolean;
+  - not measured, for a Task: the events when `FunctionName` is not a string (sfn-local fails before `TaskScheduled`), when the function
+    itself returns the error type `States.Runtime` (sfn-local writes `TaskFailed`) and when `ResultSelector` or `ResultPath` fails
+    (`TaskSucceeded` stays);
+  - not measured, for a Map: `previousEventId` when `MaxConcurrency` is above 1 but below the number of items (in sfn-local the next
+    `MapIterationStarted` points to the last state event of the child that made room) or when the children end in another order than the
+    items (`MapStateSucceeded` points to the last `MapIterationSucceeded`), the events of a Map that is retried (sfn-local starts
+    again with `MapStateStarted` after `MapStateFailed`), and whether `MapIterationFailed` and `MapStateFailed` appear when an `INLINE`
+    child fails with `States.Runtime` (they do in sfn-local).
 - `Map` ([asl.md](asl.md#map)):
   - child executions and Map Runs are not visible through the API (no `ListMapRuns`, `DescribeMapRun` or `mapRunArn`);
   - in `DISTRIBUTED` mode without `MaxConcurrency` all the children start at once. If your local Lambda handles one request at a time, the time a call

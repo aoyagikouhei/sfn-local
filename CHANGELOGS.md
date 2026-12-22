@@ -38,3 +38,4 @@
 - Fix an execution staying `RUNNING` forever, ignoring `TimeoutSeconds`, when the `BackoffRate` of a `Retry` grew the delay beyond what sfn-local could represent.
 - Add `StopExecution`: the execution becomes `ABORTED`, its waits, `Map` children and retries stop, and no new Lambda invocation starts ([docs/api.md](docs/api.md#stopexecution)).
 - Run Map states in `INLINE` mode (also when `Mode` is omitted), including the older `Iterator` and `Parameters` ([docs/asl.md](docs/asl.md#map)).
+- Add `GetExecutionHistory` with the event order and details measured on the real service, `reverseOrder`, paging and `includeExecutionData` ([docs/api.md](docs/api.md#getexecutionhistory)).

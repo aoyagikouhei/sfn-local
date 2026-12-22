@@ -8,7 +8,7 @@ pub(super) struct Trail<'a> {
     /// 書き先の Store と実行の ARN。`None` なら何も書かない（DISTRIBUTED の Map の子は別の実行で、履歴を見る API が無い）。
     target: Option<(&'a Store, &'a str)>,
     /// 直前のイベントの `id`。次のイベントの `previousEventId` になる。
-    last: u64,
+    pub(super) last: u64,
 }
 
 impl<'a> Trail<'a> {
@@ -24,6 +24,14 @@ impl<'a> Trail<'a> {
         Self {
             target: None,
             last: 0,
+        }
+    }
+
+    /// 同じ履歴に書く、`last` から始まる別の道。元の道の現在地は変わらない。
+    pub(super) fn branch(&self, last: u64) -> Self {
+        Self {
+            target: self.target,
+            last,
         }
     }
 

@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::arn::execution_arn;
+use crate::arn::{execution_arn, map_run_arn};
 use crate::store::{Execution, StateMachine};
 use crate::time::{iso8601, now_millis};
 
@@ -47,6 +47,11 @@ impl<'a> Context<'a> {
             input,
             start_ms: now_millis(),
         }
+    }
+
+    /// いま始まる Map Run の ARN。
+    pub(super) fn map_run_arn(&self, label: &str) -> String {
+        map_run_arn(&self.state_machine.arn, label, &Uuid::new_v4().to_string())
     }
 
     /// リージョン（ARN の 4 つ目の区分）。

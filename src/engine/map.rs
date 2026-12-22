@@ -12,18 +12,22 @@ use uuid::Uuid;
 use crate::asl::definition::State;
 use crate::asl::map::{ItemsError, MapState, Mode};
 use crate::asl::path::render_template;
+use crate::history::Body;
 
 use super::retry::{Outcome, Retries, catch};
+use super::trail::Trail;
 use super::{Failure, RUNTIME, Run, Terminal, finish, input_of, walk};
 
 /// ItemsPath の先が無い。外側の Parallel でも Map 自身の Catch でも拾えない（2026-12-22 実測）。
 const REFERENCE_PATH_CONFLICT: &str = "States.ReferencePathConflict";
 
-/// 1 つの子の、要素の番号と結果。
-type Child<'a> = Pin<Box<dyn Future<Output = (usize, Result<Value, Terminal>)> + Send + 'a>>;
+/// 1 つの子の、要素の番号と、履歴の中でたどり着いた所と、結果。
+type Child<'a> =
+    Pin<Box<dyn Future<Output = (usize, Trail<'a>, Result<Value, Terminal>)> + Send + 'a>>;
 
 pub(super) async fn run_map(
     run: &Run<'_>,
+    trail: &mut Trail<'_>,
     map: &MapState,
     state: &State,
     name: &str,
@@ -37,7 +41,7 @@ pub(super) async fn run_map(
         let object = run.context.object(name, entered_ms, retries.count);
         // ここでの失敗は Map 自身の Catch でも拾えない（ItemsPath は 2026-12-22 実測。ItemSelector は未実測）。
         let inputs = child_inputs(map, &effective, &object)?;
-        match run_children(run, map, name, inputs).await {
+        match run_children(run, trail, map, name, inputs).await {
             Ok(results) => {
                 let (selector, path) = (&map.result_selector, &map.result_path);
                 let output = finish(state, selector, path, input, results.into(), &object)?;
@@ -97,8 +101,12 @@ fn child_inputs(map: &MapState, input: &Value, context: &Value) -> Result<Vec<Va
 ///
 /// 本物も、INLINE の子と STANDARD の子は残りを待たない。DISTRIBUTED で `MaxConcurrency` が 1 のときに、
 /// 失敗の後でもう 1 つ子が始まったことがあるが（2026-12-22 実測、1 回だけ）、決まりが分からないのでまねない。
+///
+/// イベントの `previousEventId` は 2026-12-22 の実測に合わせる。測ったのは、INLINE が 1 つずつのときと全部同時のとき、
+/// DISTRIBUTED が成功と失敗のとき。やり直した Map と、States.Runtime で失敗した INLINE の子の並びは未実測で、ふつうの失敗と同じにする。
 async fn run_children(
     run: &Run<'_>,
+    trail: &mut Trail<'_>,
     map: &MapState,
     name: &str,
     inputs: Vec<Value>,
@@ -106,6 +114,13 @@ async fn run_children(
     // DISTRIBUTED の子の ARN に付く。本物は `Label` を書かなければ UUID。実行のたびに変わるかは未実測。
     let label = Uuid::new_v4().to_string();
     let limit = map.max_concurrency.unwrap_or(usize::MAX);
+    trail.record(Body::map_state_started(inputs.len()));
+    if map.mode == Mode::Distributed {
+        let arn = run.context.map_run_arn(&label);
+        trail.record(Body::map_run_started(&arn));
+    }
+    // 次に始める子が指すイベント。前の子が終わって空いた所に入る子は、その子の最後のステートを指す。
+    let mut previous = trail.last;
     let mut results = vec![Value::Null; inputs.len()];
     let mut waiting = inputs.into_iter().enumerate();
     let mut running = FuturesUnordered::new();
@@ -113,26 +128,59 @@ async fn run_children(
         while running.len() < limit
             && let Some((index, input)) = waiting.next()
         {
-            running.push(child(run, map, &label, index, input));
+            let trail = match map.mode {
+                Mode::Inline => {
+                    let mut trail = trail.branch(previous);
+                    trail.record(Body::map_iteration("Started", name, index));
+                    trail
+                }
+                Mode::Distributed => Trail::silent(),
+            };
+            running.push(child(run, trail, map, &label, index, input));
         }
         match running.next().await {
-            Some((index, Ok(output))) => results[index] = output,
+            Some((index, mut child, Ok(output))) => {
+                results[index] = output;
+                if map.mode == Mode::Inline {
+                    previous = child.last;
+                    trail.last = child.record(Body::map_iteration("Succeeded", name, index));
+                }
+            }
             // INLINE の子の Error と Cause は、そのまま Map のものになる（2026-12-22 実測）。
-            Some((_, Err(terminal))) if map.mode == Mode::Inline => return Err(terminal),
+            Some((index, mut child, Err(terminal))) if map.mode == Mode::Inline => {
+                // MapStateFailed は、MapIterationFailed ではなく、その前を指す。
+                trail.last = child.last;
+                child.record(Body::map_iteration("Failed", name, index));
+                trail.record(Body::map_state_failed());
+                return Err(terminal);
+            }
             // 子のエラー名と cause は親に出ない（2026-12-22 実測）。本物なら子の実行を見れば分かるが、
             // sfn-local は子の実行を見せないので、ここで出さないと原因がどこにも残らない。
-            Some((index, Err(Terminal::Failed { error, cause }))) => {
+            Some((index, _, Err(Terminal::Failed { error, cause }))) => {
                 let (error, cause) = (error.unwrap_or_default(), cause.unwrap_or_default());
                 eprintln!(
                     "sfn-local: child {index} of the Map state '{name}' failed: {error}: {cause}"
                 );
-                return Err(Failure::new(
+                let failure = Failure::new(
                     "States.ExceedToleratedFailureThreshold",
                     "The specified tolerated failure threshold was exceeded",
-                )
-                .into());
+                );
+                trail.record(Body::map_run_failed(
+                    &failure.error,
+                    failure.cause.as_deref(),
+                ));
+                trail.record(Body::map_state_failed());
+                return Err(failure.into());
             }
-            None => return Ok(results),
+            None => {
+                // 次の MapStateExited は、ここで足す 2 つではなく、その前を指す。
+                let mut trail = trail.branch(trail.last);
+                if map.mode == Mode::Distributed {
+                    trail.record(Body::map_run_succeeded());
+                }
+                trail.record(Body::map_state_succeeded());
+                return Ok(results);
+            }
         }
     }
 }
@@ -140,6 +188,7 @@ async fn run_children(
 /// `walk` は Map を通して自分を呼ぶので、型の大きさが決まるようにここで箱に入れる。
 fn child<'a>(
     run: &'a Run<'_>,
+    mut trail: Trail<'a>,
     map: &'a MapState,
     label: &'a str,
     index: usize,
@@ -147,16 +196,16 @@ fn child<'a>(
 ) -> Child<'a> {
     Box::pin(async move {
         let result = match map.mode {
-            Mode::Inline => walk(run, &map.processor, input).await,
+            Mode::Inline => walk(run, &mut trail, &map.processor, input).await,
             Mode::Distributed => {
                 let run = Run {
                     lambda: run.lambda,
                     context: run.context.child(label, input.clone()),
                     wait_time_scale: run.wait_time_scale,
                 };
-                walk(&run, &map.processor, input).await
+                walk(&run, &mut trail, &map.processor, input).await
             }
         };
-        (index, result)
+        (index, trail, result)
     })
 }

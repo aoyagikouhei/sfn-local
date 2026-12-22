@@ -131,6 +131,38 @@ impl Body {
         }
     }
 
+    pub fn map_state_started(length: usize) -> Self {
+        Self::new("MapStateStarted", json!({ "length": length }))
+    }
+
+    pub fn map_state_succeeded() -> Self {
+        Self::new("MapStateSucceeded", Value::Null)
+    }
+
+    pub fn map_state_failed() -> Self {
+        Self::new("MapStateFailed", Value::Null)
+    }
+
+    /// INLINE の子の始まりと終わり。`outcome` は `Started`・`Succeeded`・`Failed`、`name` は Map ステートの名前。
+    pub fn map_iteration(outcome: &str, name: &str, index: usize) -> Self {
+        Self::new(
+            format!("MapIteration{outcome}"),
+            json!({ "name": name, "index": index }),
+        )
+    }
+
+    pub fn map_run_started(arn: &str) -> Self {
+        Self::new("MapRunStarted", json!({ "mapRunArn": arn }))
+    }
+
+    pub fn map_run_succeeded() -> Self {
+        Self::new("MapRunSucceeded", Value::Null)
+    }
+
+    pub fn map_run_failed(error: &str, cause: Option<&str>) -> Self {
+        Self::new("MapRunFailed", failure(Some(error), cause))
+    }
+
     /// 応答の中で詳細を置くキー。`…StateEntered` と `…StateExited` は、ステートの種類によらず同じ。
     pub fn details_key(&self) -> String {
         let name = ["StateEntered", "StateExited"]

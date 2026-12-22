@@ -104,7 +104,7 @@ async fn run(
         wait_time_scale,
     };
     let mut trail = Trail::new(store, &execution.arn);
-    let walk = follow(&run, &mut trail, &definition.flow, input);
+    let walk = walk(&run, &mut trail, &definition.flow, input);
 
     let result = match definition.timeout_seconds {
         Some(seconds) => match tokio::time::timeout(Duration::from_secs(seconds), walk).await {
@@ -169,13 +169,8 @@ fn scaled(seconds: f64, scale: f64) -> Duration {
     Duration::try_from_secs_f64(seconds * scale).unwrap_or(Duration::MAX)
 }
 
-/// Map の子をたどる。子のイベントはまだどこにも残さない。
-async fn walk(run: &Run<'_>, flow: &Flow, input: Value) -> Result<Value, Terminal> {
-    follow(run, &mut Trail::silent(), flow, input).await
-}
-
 /// ステートを順にたどり、入った・出たイベントを `trail` に残す。
-async fn follow(
+async fn walk(
     run: &Run<'_>,
     trail: &mut Trail<'_>,
     flow: &Flow,
@@ -183,8 +178,6 @@ async fn follow(
 ) -> Result<Value, Terminal> {
     let mut name = flow.start_at.clone();
     loop {
-        // Pass と Choice だけのループには待ちが無い。ここで譲らないと、TimeoutSeconds も、ほかの実行も動かない。
-        tokio::task::yield_now().await;
         let state = &flow.states[&name];
         let entered_ms = now_millis();
         let state_type = state_type(&state.kind);
@@ -200,6 +193,9 @@ async fn follow(
             }
             None => return Ok(output),
         }
+        // Pass と Choice だけのループには待ちが無い。ここで譲らないと、TimeoutSeconds も、ほかの実行も動かない。
+        // 最初のステートの前では譲らない（並んで始まる Map の子が、要素の順に動き出さなくなる）。
+        tokio::task::yield_now().await;
     }
 }
 
@@ -270,7 +266,7 @@ async fn step(
             outcome.transition(state)
         }
         StateKind::Map(map) => {
-            let outcome = run_map(run, map, state, name, entered_ms, input).await?;
+            let outcome = run_map(run, trail, map, state, name, entered_ms, input).await?;
             outcome.transition(state)
         }
     })
