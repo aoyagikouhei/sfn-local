@@ -155,7 +155,7 @@ If your local Lambda runtime registers the function under another name, map it w
 | Lambda response | Task result |
 |---|---|
 | 2xx without `X-Amz-Function-Error` | success. The body is not inspected, so `{"error": ...}` is still a success. |
-| 2xx with `X-Amz-Function-Error` | error `errorType` from the body, cause = the body |
+| 2xx with `X-Amz-Function-Error` | error `errorType` from the body, cause = the body (for `lambda:invoke`, JSON rewritten without spaces) |
 | non-2xx whose body has `errorType` | same as above (`cargo lambda watch` reports function errors as HTTP 500) |
 | other non-2xx | `Lambda.<x-amzn-ErrorType>` if the header is present, otherwise `Lambda.ServiceException` |
 | connection failure, or no endpoint configured | `Lambda.SdkClientException` |

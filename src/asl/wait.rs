@@ -19,7 +19,7 @@ pub enum Wait {
 }
 
 pub(super) fn parse_wait(raw: &Map<String, Value>, pointer: &str) -> Result<Wait, String> {
-    // 文言は Choice での実測（2026-12-22）と同じ形。Wait では未実測。
+    // 文言は 2026-12-22 実測（Wait で測ったのは `Retry` と `Parameters`）。
     for field in [
         "Parameters",
         "ResultSelector",
@@ -39,28 +39,54 @@ pub(super) fn parse_wait(raw: &Map<String, Value>, pointer: &str) -> Result<Wait
     let mut given = ["Seconds", "SecondsPath", "Timestamp", "TimestampPath"]
         .into_iter()
         .filter(|field| raw.contains_key(*field));
-    let (Some(field), None) = (given.next(), given.next()) else {
-        // この文言は未実測。
-        return Err(schema(
-            "a Wait state must have exactly one of 'Seconds', 'SecondsPath', 'Timestamp' and 'TimestampPath'",
-            pointer,
-        ));
+    // 文言は 2026-12-22 実測（「2 つ以上」で測ったのは 2 つ）。
+    let field = match (given.next(), given.next()) {
+        (Some(field), None) => field,
+        (first, _) => {
+            let count = match first {
+                Some(_) => "There should only be one of",
+                None => "This object should have only one of",
+            };
+            let fields = "[SecondsPath, Seconds, TimestampPath, Timestamp]";
+            let message = format!("{count} the following fields: {fields}");
+            return Err(schema(&message, pointer));
+        }
     };
     match field {
         "Seconds" => seconds(&raw[field], &format!("{pointer}/{field}")).map(Wait::Seconds),
         "SecondsPath" => {
             let text = required_str(raw, field, pointer)?;
-            let path = Path::parse(&text).map_err(|e| schema(&e, &format!("{pointer}/{field}")))?;
-            // 本物が受け付けるかは未実測。
-            if path.is_context() {
-                return Err(unsupported(
-                    "the context object in 'SecondsPath'",
-                    &format!("{pointer}/{field}"),
-                ));
+            let pointer = format!("{pointer}/{field}");
+            if let Some(reason) = not_reference_path(&text) {
+                return Err(schema(reason, &pointer));
             }
+            let path = Path::parse(&text).map_err(|e| schema(&e, &pointer))?;
             Ok(Wait::SecondsPath { path, text })
         }
+        // `TimestampPath` で測ったのは `$$` だけ。ほかの誤りは、正しいパスと同じく未対応として弾く。
+        "TimestampPath" if raw[field].as_str().is_some_and(|t| t.starts_with("$$")) => {
+            Err(schema(CONTEXT_PATH, &format!("{pointer}/{field}")))
+        }
         _ => Err(unsupported(&format!("the field '{field}'"), pointer)),
+    }
+}
+
+const CONTEXT_PATH: &str =
+    "Value is not a Reference Path: Initial '$' must be followed by '.' or '['";
+
+/// 参照パスでない理由のうち、文言を実測した形（2026-12-22。`$$...`・`s`・`$.a[*]`）。ほかの形は未実測で `None`。
+fn not_reference_path(text: &str) -> Option<&'static str> {
+    if text.starts_with("$$") {
+        Some(CONTEXT_PATH)
+    } else if !text.starts_with('$') {
+        Some("Value is not a Reference Path: Reference path didn't start with '$'")
+    } else if text
+        .split_once("[*]")
+        .is_some_and(|(head, _)| Path::parse(head).is_ok())
+    {
+        Some("Value is not a Reference Path: '[' must be followed by ' or '['")
+    } else {
+        None
     }
 }
 
@@ -94,7 +120,8 @@ mod tests {
 
     #[test]
     fn 読めない指定は読み込みで弾く() {
-        let exactly_one = "SCHEMA_VALIDATION_FAILED: a Wait state must have exactly one of";
+        // 待ちの指定の数と、参照パスでないときの文言は 2026-12-22 実測。
+        let several = "SCHEMA_VALIDATION_FAILED: There should only be one of the following fields: [SecondsPath, Seconds, TimestampPath, Timestamp] at /States/A";
         let cases = [
             (
                 json!({"Seconds": -1}),
@@ -112,9 +139,12 @@ mod tests {
                 json!({"Seconds": "1"}),
                 "SCHEMA_VALIDATION_FAILED: Expected value of type Integer at /States/A/Seconds",
             ),
-            (json!({}), exactly_one),
-            (json!({"Seconds": 1, "SecondsPath": "$.s"}), exactly_one),
-            (json!({"Seconds": 1, "TimestampPath": "$.t"}), exactly_one),
+            (
+                json!({}),
+                "SCHEMA_VALIDATION_FAILED: This object should have only one of the following fields: [SecondsPath, Seconds, TimestampPath, Timestamp] at /States/A",
+            ),
+            (json!({"Seconds": 1, "SecondsPath": "$.s"}), several),
+            (json!({"Seconds": 1, "TimestampPath": "$.t"}), several),
             (
                 json!({"Timestamp": "2026-12-22T00:00:00Z"}),
                 "UNSUPPORTED_BY_SFN_LOCAL: the field 'Timestamp'",
@@ -129,11 +159,24 @@ mod tests {
             ),
             (
                 json!({"SecondsPath": "s"}),
-                "SCHEMA_VALIDATION_FAILED: path must start with '$': s at /States/A/SecondsPath",
+                "SCHEMA_VALIDATION_FAILED: Value is not a Reference Path: Reference path didn't start with '$' at /States/A/SecondsPath",
             ),
             (
                 json!({"SecondsPath": "$$.State.RetryCount"}),
-                "UNSUPPORTED_BY_SFN_LOCAL: the context object in 'SecondsPath'",
+                "SCHEMA_VALIDATION_FAILED: Value is not a Reference Path: Initial '$' must be followed by '.' or '[' at /States/A/SecondsPath",
+            ),
+            (
+                json!({"TimestampPath": "$$.Execution.StartTime"}),
+                "SCHEMA_VALIDATION_FAILED: Value is not a Reference Path: Initial '$' must be followed by '.' or '[' at /States/A/TimestampPath",
+            ),
+            (
+                json!({"SecondsPath": "$.a[*]"}),
+                "SCHEMA_VALIDATION_FAILED: Value is not a Reference Path: '[' must be followed by ' or '[' at /States/A/SecondsPath",
+            ),
+            // ほかの読めないパスの文言は未実測で、sfn-local の文言のまま。
+            (
+                json!({"SecondsPath": "$..a[*]"}),
+                "SCHEMA_VALIDATION_FAILED: unsupported path",
             ),
         ];
         for (raw, expected) in cases {
