@@ -13,7 +13,7 @@ use crate::response;
 const SWF: &str = "com.amazonaws.swf.service.v2.model";
 /// モデル制約の違反の名前空間（2026-09-07 実測）。
 const CORAL_VALIDATE: &str = "com.amazon.coral.validate";
-/// 型の誤りの名前空間。これだけはメッセージのキーが大文字の `Message` になる（2026-12-22 実測）。
+/// 型の誤りと権限の誤りの名前空間。これだけはメッセージのキーが大文字の `Message` になる（2026-12-22 実測）。
 const CORAL_SERVICE: &str = "com.amazon.coral.service";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +94,18 @@ impl ApiError {
             "StateMachineDoesNotExist",
             format!("State Machine Does Not Exist: '{arn}'"),
         )
+    }
+
+    /// 別のアカウントの ARN（2026-12-22 実測）。本物は呼び出した人の ARN を書く。sfn-local は署名を見ず、
+    /// 誰が呼んだか分からないので、自分のアカウントの root と書く。
+    pub fn access_denied(account_id: &str) -> Self {
+        Self {
+            namespace: Some(CORAL_SERVICE),
+            code: "AccessDeniedException",
+            message: Some(format!(
+                "User: arn:aws:iam::{account_id}:root is not authorized to access this resource"
+            )),
+        }
     }
 
     /// EXPRESS のステートマシンを断る（2026-12-22 実測）。

@@ -33,6 +33,26 @@ impl Violations {
         }
     }
 
+    /// 必須の ARN。無ければ違反を足し、空文字列を返す（`into_result` が必ず失敗するので、使われない）。
+    pub fn required_arn(&mut self, field: &str, value: Option<String>) -> String {
+        match &value {
+            Some(value) => self.arn(field, Some(value)),
+            None => self.0.push(format!(
+                "Value null at '{field}' failed to satisfy constraint: Member must not be null"
+            )),
+        }
+        value.unwrap_or_default()
+    }
+
+    /// 長さの上限。値は文言に出ない（StopExecution の `error` と `cause` で実測）。ASCII でだけ測っていて、
+    /// ほかの文字を文字数で数えるかは未実測（名前の長さは文字数だった）。
+    pub fn max_chars(&mut self, field: &str, value: Option<&str>, max: usize) {
+        if value.is_some_and(|value| value.chars().count() > max) {
+            let text = format!("Member must have length less than or equal to {max}");
+            self.0.push(constraint(None, field, &text));
+        }
+    }
+
     pub fn range(&mut self, field: &str, value: Option<i64>, min: i64, max: i64) {
         let Some(value) = value else { return };
         let text = if value < min {

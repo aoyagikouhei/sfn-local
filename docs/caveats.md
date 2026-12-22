@@ -24,12 +24,12 @@ Known differences from the real Step Functions.
   - the cause for an unresolved `InputPath` or `OutputPath` is `Invalid path '$.a' : No results for path: $['a']` on the real
     service and `Invalid path '$.a': No results` in sfn-local.
 - Measured on the real service on 2026-12-22 and still different in sfn-local:
-  - `GetExecutionHistory` and `StopExecution` check the execution ARN more closely than `DescribeExecution` does in sfn-local
-    (the real `DescribeExecution` was not measured): `InvalidArn` says what is wrong (`Resource type not valid in this context:
-    stateMachine`) and also covers another service, another region or a missing execution name; another account is an
+  - `StopExecution` checks the execution ARN as the real service does, but `DescribeExecution` in sfn-local is less strict (the real
+    `DescribeExecution` was not measured). For `StopExecution`, `InvalidArn` says what is wrong (`Resource type not valid in this
+    context: stateMachine`) and also covers another service, another region or a missing execution name; another account is an
     `AccessDeniedException`; an empty or too long ARN is a `ValidationException`;
   - a field of the wrong type returns `com.amazon.coral.service#SerializationException` with a `Message`; in sfn-local only
-    `ListExecutions` does so;
+    `ListExecutions` and `StopExecution` do so;
   - for a `Timestamp` that is not an RFC 3339 time, the real message says so; sfn-local rejects every `Timestamp` as unsupported;
   - the message for a state with neither `Next` nor `End`.
 - There is no 25,000-event limit on an execution, so a loop that never ends runs forever unless the definition has `TimeoutSeconds`.
@@ -63,6 +63,14 @@ Known differences from the real Step Functions.
   the default page size (sfn-local uses the documented 100), a state machine ARN with an alias (sfn-local returns
   `StateMachineDoesNotExist`), and an ARN of another service, region or account (sfn-local checks only the prefix and the resource
   type).
+- `StopExecution`:
+  - for an ARN of another account, the real message names the caller. sfn-local does not know who calls, so it writes
+    `arn:aws:iam::<SFN_LOCAL_ACCOUNT_ID>:root`, which is a placeholder and not a real caller;
+  - an execution of an `EXPRESS` state machine can be stopped, because its ARN in sfn-local looks like a `STANDARD` one. On the real
+    service it is another type of ARN and fails with `InvalidArn`;
+  - not measured: stopping a `TIMED_OUT` execution (sfn-local returns its `stopDate`, as for the other ended ones), which error comes
+    first when several parts of the ARN are wrong, an ARN that ends with an empty execution name, the order of messages when several
+    arguments are wrong, and whether the length limits count characters outside ASCII as one.
 - `Map` ([asl.md](asl.md#map)):
   - child executions and Map Runs are not visible through the API (no `ListMapRuns`, `DescribeMapRun` or `mapRunArn`);
   - in `DISTRIBUTED` mode without `MaxConcurrency` all the children start at once. If your local Lambda handles one request at a time, the time a call
