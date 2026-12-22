@@ -4,7 +4,7 @@
 
 - 測り方: [`tools/measure/issue-2.py`](../../tools/measure/issue-2.py)。定義と入力はスクリプトの `define_*` にあり、下の表の
   「件」はスクリプトの `<定義>/<ケース>` の名前。`python3 tools/measure/issue-2.py plan` で一覧が出る。
-- 件数: 実行 254 件、未測定 0 件。1 つのアカウントで 1 回だけ流した結果で、日やリージョンによる違いは見ていない。
+- 件数: 254 件（実行した 222 件と、定義が作成で弾かれて実行していない 32 件）。未測定 0 件。1 つのアカウントで 1 回だけ流した結果で、日やリージョンによる違いは見ていない。
 - これは本物の記録で、sfn-local の今の挙動ではない。今の挙動は [asl.md](../asl.md) と [caveats.md](../caveats.md) にある。
 
 ## 書き方
@@ -27,7 +27,7 @@ An error occurred while executing the state '<ステート名>' (entered at the 
 2. **Choice でどれにも合わず `Default` も無いとき、`error` は `States.Runtime`。** `States.NoChoiceMatched` ではない。
 3. **`$.a[0]` は、`a` が空の配列ならエラーでなく `null`。** 一方、Choice の `IsPresent` では「無い」になる。
 4. **Wait の `SecondsPath` は、文字列の `"1"` を受け付け、`1.0` を断る。** 100,000,000 も受け付けて待ち始める。
-5. **Map の `ItemsPath` の先が無いときだけ、`error` が `States.ReferencePathConflict`。** 外側の Parallel の `States.ALL` では拾えなかった。
+5. **Map の `ItemsPath` の先が無いときだけ、`error` が `States.ReferencePathConflict`。** Inline で、外側の Parallel の `States.ALL` では拾えなかった。
 6. **Distributed の Map で子が失敗すると、STANDARD の子は止められ、EXPRESS の子は最後まで走って親もそれを待つ。**
 7. **Distributed の `ItemsPath` は object も受け付け、`{"Key", "Value"}` の配列になる。**
 8. **object のキーは入力の順のまま**（`States.JsonToString` も、テンプレートの出力も）。
@@ -71,7 +71,8 @@ An error occurred while executing the state '<ステート名>' (entered at the 
 | `$.results[*].name` | 持っている要素の分だけの配列。無ければ `[]` |
 | `$..name` | 名前の配列。無ければ `[]` |
 | `InputPath`・`OutputPath` にフィルタ | 使える。0 件なら `[]` |
-| Map の `ItemsPath`、Choice の `Variable` にフィルタ（後ろに `[0]` を付けても） | 作成で弾かれる: `SCHEMA_VALIDATION_FAILED: Value is not a Reference Path: '[' must be followed by ' or '[' at /States/A/Choices[0]/Variable` |
+| Choice の `Variable` にフィルタ（後ろに `[0]` を付けても） | 作成で弾かれる: `SCHEMA_VALIDATION_FAILED: Value is not a Reference Path: '[' must be followed by ' or '[' at /States/A/Choices[0]/Variable` |
+| Map の `ItemsPath` にフィルタ | 同じ文言で弾かれる（位置は `/States/M/ItemsPath`） |
 | Choice の `Variable` が `$.failed[0]` で `IsPresent: true` | `{"failed": []}` と、`failed` が無いときは `Default` へ。`{"failed": [1]}` は一致 |
 
 ## 2. Choice でどれにも合わず Default も無い
@@ -97,6 +98,7 @@ Parallel で包み、`Catch` に `States.ALL` を書いても `States.NoChoiceMa
 ## 4. Wait
 
 `SecondsPath: "$.s"`（件 `w-seconds`）。失敗はどれも `States.Runtime` で、外側の Parallel の `States.ALL` では拾えない（負の値と、無いときで確認）。
+`<値>` は、文字列なら引用符を付けずに出る（`$.s == abc`）。`TimestampPath` でも同じ。
 
 | `s` | 結果 |
 |---|---|
@@ -259,4 +261,4 @@ Inline の「無い」と「文字列」は、外側の Parallel の `States.ALL
 
 - 配列の位置は `Choices[0]` の形で書く（`Choices/0` ではない）。
 - `Choices` が読めないために届かなくなったステートは、`MISSING_TRANSITION_TARGET: State "Hit" is not reachable. at /States/Hit` が
-  後ろに続く。規則が文字列か `Next` が無いときは、その前に `MISSING_TRANSITION_TARGET: Missing transition pointer at /States/A/Choices[0]/Next` も出る。
+  後ろに続く（届かないステートごとに 1 つ。`Choices` が object のときは、`Default` の先の `Miss` の分も出た）。規則が文字列か `Next` が無いときは、その前に `MISSING_TRANSITION_TARGET: Missing transition pointer at /States/A/Choices[0]/Next` も出る。

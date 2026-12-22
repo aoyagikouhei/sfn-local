@@ -555,7 +555,7 @@ class Session:
                 state["status"] = f"RUNNING（{deadline} 秒待っても終わらないので止めた）"
                 return state
             time.sleep(interval)
-            interval = min(interval + 1, 4)  # DescribeExecution の枠（東京などで毎秒 10）を使い切らない
+            interval = min(interval + 1, 4)  # DescribeExecution の枠（少ないリージョンで毎秒 10）を使い切らない
 
     def measure(self, case):
         """1 件を流して、結果を辞書で返す。失敗は「未測定」として残し、ほかの件を止めない。"""
@@ -656,7 +656,7 @@ def summarize(session, results, refused, took, left):
         "# issue #2 の実測の要約",
         "",
         f"- 日時: {datetime.datetime.now().astimezone().isoformat(timespec='seconds')} / 所要 {took:.0f} 秒",
-        f"- Step Functions の呼び出し {call_count} 回（ほかに STS 1 回、IAM 4 回）、作ったステートマシン {len(machines) - len(refused)} 個、実行 {len(runs)} 件",
+        f"- Step Functions の呼び出し {call_count} 回（ほかに STS 1 回、IAM 4 回）、作ったステートマシン {len(machines) - len(refused)} 個、実行 {len(results)} 件",
         f"- 後始末: {'残りなし' if not left else '残りあり（下の一覧）'}",
         f"- 未測定: {sum('unmeasured' in r for r in results)} 件",
         "- 値は測ったアカウントでの結果。アカウント ID とリージョンは伏せてある。",

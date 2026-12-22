@@ -15,7 +15,11 @@ Known differences from the real Step Functions.
   - an index past the end of an array (`$.a[0]` on `[]`) gives `null` in `Parameters` on the real service, not an error;
   - the causes of path errors differ (the real ones start with `An error occurred while executing the state '...'`);
   - unknown fields in a `Choice` state are rejected by the real service and ignored by sfn-local;
-  - the real service keeps object keys in input order, while sfn-local sorts them.
+  - the real service keeps object keys in input order, while sfn-local sorts them;
+  - some numbers in outputs are written differently: `1.0E21`, `100000000000000000000` and `0` (from `-0`) on the real
+    service are `1e+21`, `1e+20` and `-0.0` in sfn-local;
+  - `$$.State.RetryCount` does not exist in a `Pass` state on the real service, and `$$.Execution.RedriveCount` does not
+    exist in sfn-local.
 - There is no 25,000-event limit on an execution, so a loop that never ends runs forever unless the definition has `TimeoutSeconds`.
 - Not measured on the real service, so sfn-local follows the documentation or the same protocol elsewhere:
   `CreateStateMachine` validation order and messages, `SerializationException` for unreadable bodies,
