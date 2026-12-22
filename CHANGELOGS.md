@@ -18,3 +18,4 @@
 - Match the real `cause` when a path in `Parameters` or `ResultSelector` does not resolve (without its `An error occurred while executing the state ...` prefix).
 - Run Wait states with `Seconds` and `SecondsPath` ([docs/asl.md](docs/asl.md#wait)).
 - Replace Lambda function names from the definition with local ones using `SFN_LOCAL_LAMBDA_FUNCTION_MAP` ([docs/configuration.md](docs/configuration.md#lambda-function-names)).
+- Publish `linux/amd64` and `linux/arm64` images to Docker Hub as `aoyagikouhei/sfn-local` when a version tag is pushed ([README.md](README.md#quick-start)).

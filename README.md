@@ -44,7 +44,8 @@ With Docker Compose:
 ```yaml
 services:
   sfn:
-    build: https://github.com/aoyagikouhei/sfn-local.git
+    image: aoyagikouhei/sfn-local:0.1.0
+    # build: https://github.com/aoyagikouhei/sfn-local.git  # instead of `image`, to build from source
     environment:
       SFN_LOCAL_STATE_MACHINES_DIR: /state-machines
       SFN_LOCAL_LAMBDA_ENDPOINT: http://lambda:9000
