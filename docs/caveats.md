@@ -65,7 +65,7 @@ Known differences from the real Step Functions.
   type).
 - `Map` ([asl.md](asl.md#map)):
   - child executions and Map Runs are not visible through the API (no `ListMapRuns`, `DescribeMapRun` or `mapRunArn`);
-  - without `MaxConcurrency` all the children start at once. If your local Lambda handles one request at a time, the time a call
+  - in `DISTRIBUTED` mode without `MaxConcurrency` all the children start at once. If your local Lambda handles one request at a time, the time a call
     waits there counts toward the `TimeoutSeconds` of its Task. Each call also needs a connection of its own, so with thousands
     of items set `MaxConcurrency` or raise the open file limit;
   - when a child fails, the real service may still start another one before it stops (seen once with `MaxConcurrency: 1`);
@@ -74,3 +74,12 @@ Known differences from the real Step Functions.
     child starts), the cause for an unresolved `ItemsPath` deeper than `$.a`, `ItemsPath` into `$$`, the message for a state name used
     twice, whether the generated label in the child's ARN changes between executions (it does in sfn-local), and that ARN for a
     Map inside a Map.
+  - the limit of 40 children at once in `INLINE` mode is from the AWS documentation, not measured. It does not say what a larger
+    `MaxConcurrency` does; sfn-local keeps 40;
+  - not measured in `INLINE` mode: what `Catch` receives when a child fails with only one of `Error` and `Cause` (sfn-local gives
+    `null` for the missing one; with neither, `null` was measured with `Parallel`) or when a Task in a child times out (`"Cause": ""`,
+    as for the `Catch` of the Task itself), and whether an outer Map catches the `States.ReferencePathConflict` of a Map inside it
+    (sfn-local does not, as measured with an outer `Parallel`), and whether `States.TaskFailed` matches a `Fail` without `Error` (it does
+    in sfn-local);
+  - not measured: `ExecutionType` in `INLINE` mode and `Iterator` or `Parameters` in `DISTRIBUTED` mode (sfn-local rejects them), a mix of
+    old and new names such as `ItemProcessor` with `Parameters` (sfn-local accepts it), and the message for both names of one field.

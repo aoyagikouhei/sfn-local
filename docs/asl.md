@@ -8,13 +8,13 @@ failing halfway through an execution.
 
 | Feature | Notes |
 |---|---|
-| States | `Task`, `Choice`, `Wait`, `Map` (`DISTRIBUTED` only, see [Map](#map)), `Pass`, `Succeed`, `Fail` |
+| States | `Task`, `Choice`, `Wait`, `Map` (see [Map](#map)), `Pass`, `Succeed`, `Fail` |
 | Paths | `InputPath`, `OutputPath`, `ResultPath`, including `null` |
 | Templates | `Parameters`, `ResultSelector`, `ItemSelector` with `.$` fields |
 | JSONPath | reference paths only: `$`, `$.a.b`, `$['a b']`, `$.a[0]`, and the context object `$$`. Several names in one bracket (`$['a','b']`) are rejected |
 | JSONPath filter | `$.results[?(@.status=='failed')]`, only in `Parameters`, `ResultSelector` and `ItemSelector`. See [Filters](#filters). |
 | Intrinsic functions | `States.JsonToString(<path>)` only, in templates, `ErrorPath` and `CausePath`. See [States.JsonToString](#statesjsontostring). |
-| Context object | `$$.Execution.{Id,Input,Name,RoleArn,StartTime}`, `$$.StateMachine.{Id,Name}`, `$$.State.{Name,EnteredTime,RetryCount}`, and `$$.Map.Item.{Index,Value,Source}` in `ItemSelector` |
+| Context object | `$$.Execution.{Id,Input,Name,RoleArn,StartTime}`, `$$.StateMachine.{Id,Name}`, `$$.State.{Name,EnteredTime,RetryCount}`, and `$$.Map.Item.{Index,Value,Source}` in `ItemSelector` (`Source` in `DISTRIBUTED` mode only) |
 | Errors | `Retry` (`IntervalSeconds`, `MaxAttempts`, `BackoffRate`, `MaxDelaySeconds`), `Catch` (`ResultPath`), `States.ALL`, `States.TaskFailed` |
 | Timeouts | top-level `TimeoutSeconds` (the execution becomes `TIMED_OUT`), Task `TimeoutSeconds` (`States.Timeout`) |
 
@@ -53,30 +53,41 @@ So are the fields a Wait state cannot have (`Parameters`, `ResultSelector`, `Res
 
 ### Map
 
-A Map state runs its `ItemProcessor` once per item. Only `"ProcessorConfig": {"Mode": "DISTRIBUTED", "ExecutionType": "STANDARD"}`
-is supported.
+A Map state runs its `ItemProcessor` once per item. `ProcessorConfig` selects one of two modes:
+
+| | `INLINE` | `DISTRIBUTED` |
+|---|---|---|
+| `ProcessorConfig` | omitted, `{}` or `{"Mode": "INLINE"}` | `{"Mode": "DISTRIBUTED", "ExecutionType": "STANDARD"}` |
+| Items | an array | an array, or an object, which becomes an array of `{"Key", "Value"}` |
+| Children at once | 40 at most, also when `MaxConcurrency` is `0`, omitted or larger | `MaxConcurrency`; `0` or omitted means no limit (10,000 on the real service) |
+| `$$` inside a child | `$$.Execution` and `$$.StateMachine` of the parent | `$$.Execution` and `$$.StateMachine.Id` of the child, which is an execution of its own |
+| A child fails | the Map state fails with the `Error` and `Cause` of the child | the Map state fails with `States.ExceedToleratedFailureThreshold` |
+| `States.Runtime` in a child | fails the execution; `Retry` and `Catch` of the Map state do not match it | as any other failure of a child |
 
 | Field | Notes |
 |---|---|
-| `ItemsPath` | a reference path to an array, read after `InputPath`; `$` if omitted. An object becomes an array of `{"Key", "Value"}`. |
-| `ItemSelector` | a template for the input of each child, which is the item itself if omitted. `$` is the input of the Map state, and `$$` has the parent execution and `$$.Map.Item.{Index,Value,Source}`. |
-| `MaxConcurrency` | how many children run at once. `0` or omitted means no limit (10,000 on the real service). |
+| `ItemsPath` | a reference path to the items, read after `InputPath`; `$` if omitted. |
+| `ItemSelector` | a template for the input of each child, which is the item itself if omitted. `$` is the input of the Map state, and `$$` has the parent execution and `$$.Map.Item.{Index,Value}` (and `Source` in `DISTRIBUTED` mode). |
+| `MaxConcurrency` | how many children run at once, within the limit of the mode. |
 | `ResultSelector`, `ResultPath`, `OutputPath` | applied to the array of child outputs, which is in the order of the items. |
 | `Retry`, `Catch` | as in a Task state. A retry runs all the children again. |
 
-- Each child is an execution of its own: inside it, `$$.Execution` and `$$.StateMachine.Id` are those of the child, and there is
-  no `$$.Map`. It is not visible through the API, though: `DescribeExecution` does not find it.
-- If a child fails, for any reason, the other children stop at once and the Map state fails with
-  `States.ExceedToleratedFailureThreshold`. As on the real service, the error of the child is not in the result. sfn-local
-  writes it to stderr: `sfn-local: child 0 of the Map state 'M' failed: <error>: <cause>`.
-- If `ItemsPath` does not resolve, the execution fails with `States.ReferencePathConflict`. If its value is neither an array nor an
-  object, it fails with `States.Runtime`. `Catch` does not match either of them.
+- If a child fails, the other children stop at once.
+- `$$.State` inside a child is the state of the child, and there is no `$$.Map`.
+- In `DISTRIBUTED` mode a child is not visible through the API: `DescribeExecution` does not find it. As on the real service, its
+  error is not in the result of the Map state. sfn-local writes it to stderr:
+  `sfn-local: child 0 of the Map state 'M' failed: <error>: <cause>`.
+- If `ItemsPath` does not resolve, the execution fails with `States.ReferencePathConflict`. If its value is not of a type in the table
+  above, it fails with `States.Runtime`. `Catch` does not match either of them.
+- If a child in `INLINE` mode ends with a `Fail` state that has no `Error` and no `Cause`, `Catch` receives `{"Error": null, "Cause": null}`.
+- The older names `Iterator` (for `ItemProcessor`) and `Parameters` (for `ItemSelector`) work in `INLINE` mode. A definition with both
+  the old and the new name of a field is rejected.
 - The top-level `TimeoutSeconds` stops the children too.
-- State names must be unique in the whole definition, including inside `ItemProcessor`.
+- State names must be unique in the whole definition, including inside `ItemProcessor` or `Iterator`.
 
-These are rejected when the definition is loaded: `INLINE` mode (also when `Mode` is omitted), `EXPRESS` children, `ItemReader`,
+These are rejected when the definition is loaded: `EXPRESS` children, `ExecutionType` in `INLINE` mode, `ItemReader`,
 `ItemBatcher`, `ResultWriter`, `Label`, `MaxConcurrencyPath`, `ToleratedFailureCount` and `ToleratedFailurePercentage` (and their
-`...Path` forms), the older `Iterator` and `Parameters`, and any unknown field.
+`...Path` forms), `Iterator` and `Parameters` in `DISTRIBUTED` mode, and any unknown field.
 
 ### Fail
 
@@ -133,7 +144,7 @@ Object keys keep the order of the input and the definition, in outputs and in wh
 
 ## Not supported yet
 
-`Parallel` states; `Map` states in `INLINE` mode or with [the fields above](#map); `Timestamp` / `TimestampPath` in `Wait`; `Choice` comparisons other than `StringEquals` and `IsPresent`; intrinsic functions other than [`States.JsonToString`](#statesjsontostring); JSONata;
+`Parallel` states; `Map` states with [the fields above](#map); `Timestamp` / `TimestampPath` in `Wait`; `Choice` comparisons other than `StringEquals` and `IsPresent`; intrinsic functions other than [`States.JsonToString`](#statesjsontostring); JSONata;
 `Assign`; JSONPath wildcards, functions (`length()`), `..` and filters other than [the one above](#filters); `HeartbeatSeconds` is ignored;
 `JitterStrategy` is ignored.
 
