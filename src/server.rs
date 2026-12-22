@@ -122,7 +122,10 @@ fn assemble(config: Config) -> Result<(Router, Vec<String>, Arc<Executions>), St
     };
     let executions = Arc::new(Executions::default());
     let app = App {
-        lambda: Arc::new(Lambda::new(config.lambda_endpoint.clone())),
+        lambda: Arc::new(Lambda::new(
+            config.lambda_endpoint.clone(),
+            config.lambda_function_map.clone(),
+        )),
         config: Arc::new(config),
         store,
         executions: executions.clone(),

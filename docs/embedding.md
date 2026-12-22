@@ -55,6 +55,9 @@ async fn runs_my_state_machine() {
   on the Lambda side.
 - Each `Server` has its own state machines and executions.
 
+sfn-local enables the `preserve_order` feature of `serde_json`. Cargo unifies features, so `serde_json::Value` in your
+tests keeps the insertion order of object keys too.
+
 Start one server per test. The server runs on the tokio runtime that called `start`, and `#[tokio::test]` creates a runtime
 for each test, so a server kept in a `static` stops working when the test that started it ends. For the same reason, a
 blocking call (for example running the AWS CLI with `std::process::Command`) needs

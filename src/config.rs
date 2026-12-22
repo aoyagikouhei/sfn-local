@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::env;
 use std::path::PathBuf;
 
@@ -7,6 +8,8 @@ pub const DEFAULT_BIND_ADDRESS: &str = "0.0.0.0:8083";
 pub const DEFAULT_REGION: &str = "us-east-1";
 /// ARN に入れるアカウント ID の既定。
 pub const DEFAULT_ACCOUNT_ID: &str = "123456789012";
+
+const FUNCTION_MAP_KEY: &str = "SFN_LOCAL_LAMBDA_FUNCTION_MAP";
 
 /// sfn-local の設定。バイナリは環境変数から読む（[`Config::from_env`]）。
 ///
@@ -26,6 +29,9 @@ pub struct Config {
     pub state_machines_dir: Option<PathBuf>,
     /// Lambda の Invoke API の接続先（例: `http://localhost:9001`）。
     pub lambda_endpoint: Option<String>,
+    /// Lambda の関数名の読み替え（定義の中の名前 → ローカルのランタイムが登録した名前）。
+    /// 名前は ARN や修飾子を除いた関数名。無い名前はそのまま呼ぶ。
+    pub lambda_function_map: BTreeMap<String, String>,
 }
 
 impl Default for Config {
@@ -37,6 +43,7 @@ impl Default for Config {
             account_id: DEFAULT_ACCOUNT_ID.into(),
             state_machines_dir: None,
             lambda_endpoint: None,
+            lambda_function_map: BTreeMap::new(),
         }
     }
 }
@@ -60,6 +67,10 @@ impl Config {
             account_id: non_empty("SFN_LOCAL_ACCOUNT_ID")?.unwrap_or(default.account_id),
             state_machines_dir: non_empty("SFN_LOCAL_STATE_MACHINES_DIR")?.map(PathBuf::from),
             lambda_endpoint: non_empty("SFN_LOCAL_LAMBDA_ENDPOINT")?,
+            lambda_function_map: match non_empty(FUNCTION_MAP_KEY)? {
+                Some(text) => parse_function_map(&text)?,
+                None => default.lambda_function_map,
+            },
         };
         config.validate()?;
         Ok(config)
@@ -80,8 +91,42 @@ impl Config {
                 "SFN_LOCAL_LAMBDA_ENDPOINT: http:// で始まる URL を指定してください: {endpoint:?}"
             ));
         }
+        for (from, to) in &self.lambda_function_map {
+            if !is_function_name(from) || !is_function_name(to) {
+                return Err(format!(
+                    "{FUNCTION_MAP_KEY}: 関数名は英数字と - と _ だけで書いてください（ARN や修飾子は付けない）: {:?}",
+                    format!("{from}={to}")
+                ));
+            }
+        }
         Ok(())
     }
+}
+
+/// `<定義の中の名前>=<ローカルの名前>` のカンマ区切り。名前の形は [`Config::validate`] が確かめる。
+fn parse_function_map(text: &str) -> Result<BTreeMap<String, String>, String> {
+    let mut map = BTreeMap::new();
+    for entry in text.split(',') {
+        let Some((from, to)) = entry.split_once('=') else {
+            return Err(format!(
+                "{FUNCTION_MAP_KEY}: <定義の中の名前>=<ローカルの名前> をカンマ区切りで並べてください: {entry:?}"
+            ));
+        };
+        if map.insert(from.to_string(), to.to_string()).is_some() {
+            return Err(format!(
+                "{FUNCTION_MAP_KEY}: 同じ名前が 2 回あります: {from:?}"
+            ));
+        }
+    }
+    Ok(map)
+}
+
+/// Lambda の関数名に使える文字だけか。ARN などは表を引く名前と一致せず黙って効かないので、ここで弾く。
+fn is_function_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 #[cfg(test)]
@@ -104,6 +149,7 @@ mod tests {
         assert_eq!(config.account_id, DEFAULT_ACCOUNT_ID);
         assert_eq!(config.state_machines_dir, None);
         assert_eq!(config.lambda_endpoint, None);
+        assert!(config.lambda_function_map.is_empty());
     }
 
     #[test]
@@ -114,6 +160,10 @@ mod tests {
             ("SFN_LOCAL_ACCOUNT_ID", "111122223333"),
             ("SFN_LOCAL_STATE_MACHINES_DIR", "/state-machines"),
             ("SFN_LOCAL_LAMBDA_ENDPOINT", "http://lambda:9001"),
+            (
+                "SFN_LOCAL_LAMBDA_FUNCTION_MAP",
+                "prod-worker=worker,Prod_2=worker",
+            ),
         ]))
         .unwrap();
         assert_eq!(config.bind_address, "127.0.0.1:9000");
@@ -126,6 +176,13 @@ mod tests {
         assert_eq!(
             config.lambda_endpoint.as_deref(),
             Some("http://lambda:9001")
+        );
+        assert_eq!(
+            config.lambda_function_map,
+            BTreeMap::from([
+                ("Prod_2".to_string(), "worker".to_string()),
+                ("prod-worker".to_string(), "worker".to_string()),
+            ])
         );
     }
 
@@ -146,5 +203,42 @@ mod tests {
             let error = Config::from_lookup(lookup(&[pair])).err().unwrap();
             assert_eq!(error, expected);
         }
+    }
+
+    #[test]
+    fn 関数名の読み替えの形が崩れていれば起動時に止める() {
+        let format = "<定義の中の名前>=<ローカルの名前> をカンマ区切りで並べてください";
+        let name = "関数名は英数字と - と _ だけで書いてください（ARN や修飾子は付けない）";
+        let cases = [
+            (" ", "空です".to_string()),
+            ("a", format!("{format}: \"a\"")),
+            ("a=b,", format!("{format}: \"\"")),
+            ("=b", format!("{name}: \"=b\"")),
+            ("a=", format!("{name}: \"a=\"")),
+            ("a=b=c", format!("{name}: \"a=b=c\"")),
+            ("a=b, c=d", format!("{name}: \" c=d\"")),
+            ("a=b:live", format!("{name}: \"a=b:live\"")),
+            (
+                "arn:aws:lambda:us-east-1:123456789012:function:a=b",
+                format!("{name}: \"arn:aws:lambda:us-east-1:123456789012:function:a=b\""),
+            ),
+            ("a=b,a=b", "同じ名前が 2 回あります: \"a\"".to_string()),
+        ];
+        for (value, expected) in cases {
+            let error = Config::from_lookup(lookup(&[("SFN_LOCAL_LAMBDA_FUNCTION_MAP", value)]))
+                .err()
+                .unwrap_or_else(|| panic!("{value:?} が通った"));
+            assert_eq!(error, format!("SFN_LOCAL_LAMBDA_FUNCTION_MAP: {expected}"));
+        }
+    }
+
+    #[test]
+    fn コードで組んだ読み替えも名前の形を確かめる() {
+        let mut config = Config::default();
+        config.lambda_function_map.insert("a".into(), "".into());
+        assert_eq!(
+            config.validate().unwrap_err(),
+            "SFN_LOCAL_LAMBDA_FUNCTION_MAP: 関数名は英数字と - と _ だけで書いてください（ARN や修飾子は付けない）: \"a=\""
+        );
     }
 }

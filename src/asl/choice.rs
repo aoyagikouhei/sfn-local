@@ -34,15 +34,22 @@ impl Choice {
     }
 
     /// 上から順に評価し、最初に合った規則の `Next` を返す。どれにも合わなければ `Default`（無ければ `None`）。
-    /// `IsPresent` 以外で `Variable` が解決できなければ、`Default` があってもエラーにする（本物では未実測）。
+    /// `IsPresent` 以外で `Variable` が解決できなければ、`Default` があってもエラーにする。
+    /// 値の型の違い・null の扱いも含めて 2026-12-22 実測。
     pub fn select(&self, input: &Value, context: &Value) -> Result<Option<&str>, String> {
         for rule in &self.rules {
             let matched = match &rule.comparison {
-                // 文字列でない値は合わない（ASL の仕様の読み。本物では未実測）。
+                // 文字列でない値は合わない。
                 Comparison::StringEquals(expected) => {
-                    rule.variable.select(input, context)?.as_str() == Some(expected.as_str())
+                    let value = rule.variable.find(input, context).ok_or_else(|| {
+                        format!(
+                            "Invalid path '{}': The choice state's condition path references an invalid value.",
+                            rule.variable.text()
+                        )
+                    })?;
+                    value.as_str() == Some(expected.as_str())
                 }
-                // 値が null でも「ある」（本物では未実測）。
+                // 値が null でも「ある」。
                 Comparison::IsPresent(expected) => {
                     rule.variable.find(input, context).is_some() == *expected
                 }
@@ -55,23 +62,25 @@ impl Choice {
     }
 }
 
-/// 弾くときの文言は本物では未実測。
+/// 知らないフィールドの文言は 2026-12-22 実測。ほかの文言は本物と違う。
 pub(super) fn parse_choice(raw: &Map<String, Value>, pointer: &str) -> Result<Choice, String> {
-    for field in [
-        "Next",
-        "End",
-        "Retry",
-        "Catch",
-        "Parameters",
-        "ResultSelector",
-        "ResultPath",
-    ] {
-        if raw.contains_key(field) {
-            return Err(schema(
-                &format!("the field '{field}' is not allowed in a Choice state"),
-                pointer,
-            ));
-        }
+    // 本物で使えるが未対応の `Assign` などは、`parse_state` が先に弾く。
+    if let Some(field) = raw.keys().find(|field| {
+        !matches!(
+            field.as_str(),
+            "Type"
+                | "Comment"
+                | "QueryLanguage"
+                | "InputPath"
+                | "OutputPath"
+                | "Choices"
+                | "Default"
+        )
+    }) {
+        return Err(schema(
+            &format!("Field '{field}' is not supported"),
+            pointer,
+        ));
     }
     let rules = match raw.get("Choices") {
         Some(Value::Array(items)) if !items.is_empty() => items
@@ -213,8 +222,19 @@ mod tests {
         }
     }
 
+    /// 文言は 2026-12-22 実測。
     #[test]
     fn choice_に書けないフィールドは弾く() {
+        let raw = json!({
+            "Type": "Choice",
+            "Comment": "c",
+            "QueryLanguage": "JSONPath",
+            "InputPath": "$",
+            "OutputPath": "$",
+            "Choices": [{"Variable": "$.a", "IsPresent": true, "Next": "A", "Comment": "c"}],
+            "Default": "A"
+        });
+        assert!(parse(raw.clone()).is_ok());
         for field in [
             "Next",
             "End",
@@ -223,14 +243,13 @@ mod tests {
             "Parameters",
             "ResultSelector",
             "ResultPath",
+            "Unknown",
         ] {
-            let mut raw = json!({"Choices": [{"Variable": "$.a", "IsPresent": true, "Next": "A", "Comment": "c"}]});
-            assert!(parse(raw.clone()).is_ok());
+            let mut raw = raw.clone();
             raw[field] = json!("A");
-            let error = parse(raw).unwrap_err();
-            assert!(
-                error.contains(&format!("'{field}' is not allowed")),
-                "{error}"
+            assert_eq!(
+                parse(raw).unwrap_err(),
+                format!("SCHEMA_VALIDATION_FAILED: Field '{field}' is not supported at /States/C")
             );
         }
     }

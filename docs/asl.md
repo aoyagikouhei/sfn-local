@@ -8,7 +8,7 @@ failing halfway through an execution.
 
 | Feature | Notes |
 |---|---|
-| States | `Task`, `Choice`, `Pass`, `Succeed`, `Fail` |
+| States | `Task`, `Choice`, `Wait`, `Pass`, `Succeed`, `Fail` |
 | Paths | `InputPath`, `OutputPath`, `ResultPath`, including `null` |
 | Templates | `Parameters`, `ResultSelector` with `.$` fields |
 | JSONPath | reference paths only: `$`, `$.a.b`, `$['a b']`, `$.a[0]`, and the context object `$$` |
@@ -27,12 +27,28 @@ after `InputPath` and may use the context object. `OutputPath` is applied before
 | `StringEquals` | the value is that string. A value that is not a string does not match. |
 | `IsPresent` | the path resolves (`true`) or does not resolve (`false`). `null` is present; `$.failed[0]` of an empty array is not. |
 
-If nothing matches and there is no `Default`, the execution fails with `States.NoChoiceMatched`. If the `Variable` of a
-`StringEquals` does not resolve, it fails with `States.Runtime` even when there is a `Default`. The real service
-fails with `States.Runtime` in both cases; see [caveats.md](caveats.md).
+If nothing matches and there is no `Default`, the execution fails with `States.Runtime` (not `States.NoChoiceMatched`), as
+on the real service. If the `Variable` of a `StringEquals` does not resolve, it fails with `States.Runtime` even when there
+is a `Default`.
 
 Every other comparison, `And` / `Or` / `Not`, and the `...Path` comparisons are rejected when the definition is loaded.
-So are the fields a Choice state cannot have (`Next`, `End`, `Retry`, `Catch`, `Parameters`, `ResultSelector`, `ResultPath`).
+So is any field a Choice state cannot have, such as `Next`, `Retry` or `ResultPath`, or an unknown one
+(`Field 'Unknown' is not supported`).
+
+### Wait
+
+A Wait state really waits, then passes its input on. It must have exactly one of these fields:
+
+| Field | Value |
+|---|---|
+| `Seconds` | an integer from 0 to 99999999. Anything else is rejected when the definition is loaded. |
+| `SecondsPath` | a reference path, read after `InputPath`, to a non-negative integer or a string holding one (`"1"`). There is no upper limit of 99999999 here. |
+
+If the `SecondsPath` value is missing, negative or not an integer (`1.0` is not one), the execution fails with
+`States.Runtime`. The top-level `TimeoutSeconds` still applies while waiting.
+
+`Timestamp`, `TimestampPath`, and a `SecondsPath` into the context object (`$$`) are rejected when the definition is loaded.
+So are the fields a Wait state cannot have (`Parameters`, `ResultSelector`, `Result`, `ResultPath`, `Retry`, `Catch`).
 
 ### Filters
 
@@ -61,9 +77,16 @@ definition is loaded. So are filters in `InputPath` and `OutputPath`, which the 
 
 A path that does not resolve at runtime fails the execution with `States.Runtime`, which `Retry` and `Catch` do not match.
 
+One exception: in `Parameters` and `ResultSelector`, a path ending with an index past the end of an array (`$.a[0]` when `a`
+is `[]`) gives `null`. If `a` is not an array, it is still an error.
+
+### Key order
+
+Object keys keep the order of the input and the definition, in outputs and in what is sent to Lambda.
+
 ## Not supported yet
 
-`Wait`, `Parallel` and `Map` states; `Choice` comparisons other than `StringEquals` and `IsPresent`; intrinsic functions (`States.Format` and friends); JSONata;
+`Parallel` and `Map` states; `Timestamp` / `TimestampPath` in `Wait`; `Choice` comparisons other than `StringEquals` and `IsPresent`; intrinsic functions (`States.Format` and friends); JSONata;
 `Assign`; `ErrorPath` / `CausePath` in `Fail`; JSONPath wildcards, functions (`length()`), `..` and filters other than [the one above](#filters); `HeartbeatSeconds` is ignored;
 `JitterStrategy` is ignored.
 
@@ -78,7 +101,8 @@ Other resources (other service integrations, `.sync`, `.waitForTaskToken`, activ
 
 Functions are invoked with `POST <SFN_LOCAL_LAMBDA_ENDPOINT>/2015-03-31/functions/<name>/invocations`, without signing.
 The function name is taken from a plain name, a full ARN or a partial ARN; a version or alias becomes `?Qualifier=`.
-Use the name your local Lambda runtime registers the function under.
+If your local Lambda runtime registers the function under another name, map it with
+[`SFN_LOCAL_LAMBDA_FUNCTION_MAP`](configuration.md#lambda-function-names).
 
 | Lambda response | Task result |
 |---|---|

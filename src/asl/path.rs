@@ -90,13 +90,7 @@ impl Path {
 
     /// `input`（`$$` なら `context`）から値を探す。無ければ `None`（値が `null` なら「ある」）。
     pub fn find<'a>(&self, input: &'a Value, context: &'a Value) -> Option<&'a Value> {
-        let root = if self.context { context } else { input };
-        self.segments
-            .iter()
-            .try_fold(root, |current, segment| match segment {
-                Segment::Field(name) => current.get(name.as_str()),
-                Segment::Index(index) => current.get(*index),
-            })
+        resolve(self.root(input, context), &self.segments)
     }
 
     /// `find` と同じ値を取り出す。無ければ実行時エラーの文言。
@@ -104,6 +98,20 @@ impl Path {
         self.find(input, context)
             .cloned()
             .ok_or_else(|| format!("Invalid path '{}': No results", self.text))
+    }
+
+    /// 最後の添字が配列の範囲の外を指しているか（配列でない値の添字は含まない）。
+    fn is_past_end(&self, input: &Value, context: &Value) -> bool {
+        let Some((Segment::Index(index), parents)) = self.segments.split_last() else {
+            return false;
+        };
+        resolve(self.root(input, context), parents)
+            .and_then(Value::as_array)
+            .is_some_and(|items| *index >= items.len())
+    }
+
+    fn root<'a>(&self, input: &'a Value, context: &'a Value) -> &'a Value {
+        if self.context { context } else { input }
     }
 
     pub(super) fn text(&self) -> &str {
@@ -129,6 +137,15 @@ impl Path {
     }
 }
 
+fn resolve<'a>(root: &'a Value, segments: &[Segment]) -> Option<&'a Value> {
+    segments
+        .iter()
+        .try_fold(root, |current, segment| match segment {
+            Segment::Field(name) => current.get(name.as_str()),
+            Segment::Index(index) => current.get(*index),
+        })
+}
+
 fn assign(root: Value, fields: &[&str], value: Value) -> Option<Value> {
     let Some((first, rest)) = fields.split_first() else {
         return Some(value);
@@ -136,15 +153,11 @@ fn assign(root: Value, fields: &[&str], value: Value) -> Option<Value> {
     let Value::Object(mut map) = root else {
         return None;
     };
+    // 取り出して入れ直すとキーの順が崩れるので、その場で書き換える。上書きしたキーの位置は本物では未実測。
     let child = map
-        .remove(*first)
-        .unwrap_or_else(|| Value::Object(Map::new()));
-    let child = if rest.is_empty() {
-        value
-    } else {
-        assign(child, rest, value)?
-    };
-    map.insert((*first).to_string(), child);
+        .entry(*first)
+        .or_insert_with(|| Value::Object(Map::new()));
+    *child = assign(child.take(), rest, value)?;
     Some(Value::Object(map))
 }
 
@@ -171,10 +184,16 @@ impl TemplateValue {
         }
     }
 
-    /// 値が見つからなければ `None`。
+    /// 値が見つからなければ `None`。配列の範囲の外の添字は、エラーではなく `null`。
+    ///
+    /// 実測（2026-12-22）は `Parameters` で空の配列の `[0]` だけ。空でない配列と `ResultSelector` でも同じとみなした。
+    /// 添字の後ろに続くパス（`$.a[0].b`）は未実測で、`None` のままにする。
     pub(super) fn evaluate(&self, input: &Value, context: &Value) -> Result<Option<Value>, String> {
         match self {
-            Self::Path(path) => Ok(path.find(input, context).cloned()),
+            Self::Path(path) => Ok(match path.find(input, context) {
+                Some(value) => Some(value.clone()),
+                None => path.is_past_end(input, context).then_some(Value::Null),
+            }),
             Self::Filter(filter) => filter.select(input, context),
         }
     }
@@ -325,6 +344,31 @@ mod tests {
             render_template(&template, &json!({"a": 1}), &json!({})).unwrap_err(),
             r#"The JSONPath '$.a.b' specified for the field 'r.$' could not be found in the input '{"a":1}'"#
         );
+    }
+
+    #[test]
+    fn テンプレートの添字は配列の範囲の外なら_null() {
+        let get = |text: &str| {
+            let input = json!({"a": [], "one": [1], "n": null, "nest": [[]]});
+            let template = json!({"r.$": text});
+            render_template(&template, &input, &json!({"Map": []})).map(|v| v["r"].clone())
+        };
+        // 実測（2026-12-22）は `$.a[0]` だけ。ほかの null は同じ扱いとみなした。
+        for text in ["$.a[0]", "$.one[1]", "$.nest[0][0]", "$$.Map[0]"] {
+            assert_eq!(get(text), Ok(Value::Null), "{text}");
+        }
+        assert_eq!(get("$.one[0]"), Ok(json!(1)));
+        // 配列でない値の添字（実測は数値だけ）と、範囲の外の先に続くパス（未実測）はエラー。
+        for text in [
+            "$.missing[0]",
+            "$.n[0]",
+            "$.one[0][0]",
+            "$.a[0].b",
+            "$.a[0][0]",
+            "$.a.b",
+        ] {
+            assert!(get(text).is_err(), "{text}");
+        }
     }
 
     #[test]
