@@ -1,7 +1,7 @@
 use std::error::Error;
 
+use sfn_local::Server;
 use sfn_local::config::Config;
-use tokio::net::TcpListener;
 
 /// ローカル用の Step Functions 代役。
 #[tokio::main]
@@ -13,22 +13,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
         std::process::exit(1);
     };
     let config = Config::from_env().unwrap_or_else(|reason| exit(reason));
-    let summary = format!(
-        "sfn-local listening on {} (region: {}, account: {}, lambda endpoint: {})",
-        config.bind_address,
+    let settings = format!(
+        "region: {}, account: {}, lambda endpoint: {}",
         config.region,
         config.account_id,
         config.lambda_endpoint.as_deref().unwrap_or("-")
     );
-    let listener = TcpListener::bind(&config.bind_address).await?;
-    let (router, loaded) = sfn_local::router(config).unwrap_or_else(|reason| exit(reason));
+    let server = Server::start(config)
+        .await
+        .unwrap_or_else(|reason| exit(reason));
 
-    println!("{summary}");
-    for arn in loaded {
+    println!("sfn-local listening on {} ({settings})", server.addr());
+    for arn in server.state_machine_arns() {
         println!("state machine loaded: {arn}");
     }
 
-    axum::serve(listener, router).await?;
+    server.wait().await?;
 
     Ok(())
 }
