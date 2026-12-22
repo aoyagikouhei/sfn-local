@@ -87,6 +87,76 @@ async fn result_selector_でも入れ子のフィールドで選べる() {
     );
 }
 
+/// 2026-12-22 の 2 回目の実測の入力と結果（`docs/dev/measurements-2026-12-22-history.md` の「フィルタの型の違う比較」）。
+#[tokio::test]
+async fn 型の違う値は数値だけがエラーになる() {
+    let harness = Harness::start().await;
+    let hit = json!({"status": "failed"});
+    for (i, (results, expected)) in [
+        (json!([{"status": null}, hit]), json!([hit])),
+        (json!([{"status": true}]), json!([])),
+        (json!([{"status": {"k": 1}}]), json!([])),
+        (json!([{"status": ["failed"]}]), json!([])),
+        (json!([1, hit]), json!([hit])),
+        (json!(["failed", hit]), json!([hit])),
+        (json!([null, hit]), json!([hit])),
+        (json!([[hit], hit]), json!([hit])),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let described = harness
+            .run(
+                &format!("type-{i}"),
+                pass(FAILED),
+                json!({"results": results}),
+            )
+            .await;
+        assert_eq!(output(&described), json!({"found": expected}), "{i}");
+    }
+    for (i, results) in [
+        json!([{"status": 1}]),
+        json!([{"status": 1}, hit]),
+        json!([hit, {"status": 1}]),
+        json!({"status": 1}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let described = harness
+            .run(
+                &format!("number-{i}"),
+                pass(FAILED),
+                json!({"results": results}),
+            )
+            .await;
+        assert_eq!(described["error"], "States.Runtime", "{described}");
+        assert_eq!(
+            described["cause"],
+            "Invalid comparison between different data types: $.results[?(@.status=='failed')]"
+        );
+    }
+}
+
+/// 同じ 2 回目の実測。
+#[tokio::test]
+async fn 手前のパスが_null_か文字列で切れると失敗する() {
+    let harness = Harness::start().await;
+    let path = "$.a.b[?(@.status=='failed')]";
+    let described = harness.run("missing", pass(path), json!({})).await;
+    assert_eq!(output(&described), json!({"found": []}));
+    for (name, input) in [("null", json!({"a": null})), ("string", json!({"a": "s"}))] {
+        let described = harness.run(name, pass(path), input.clone()).await;
+        assert_eq!(described["error"], "States.Runtime", "{described}");
+        assert_eq!(
+            described["cause"],
+            format!(
+                "The JSONPath '{path}' specified for the field 'found.$' could not be found in the input '{input}'"
+            )
+        );
+    }
+}
+
 /// 2026-12-22 実測の入力と結果（`cause` の頭の「An error occurred while …」は sfn-local では付けない）。
 #[tokio::test]
 async fn フィルタを掛ける値が配列でないとき() {
@@ -119,6 +189,14 @@ async fn フィルタを掛ける値が配列でないとき() {
         (
             json!({"results": "failed"}),
             r#"The JSONPath '$.results[?(@.status=='failed')]' specified for the field 'found.$' could not be found in the input '{"results":"failed"}'"#,
+        ),
+        (
+            json!({"results": 1}),
+            r#"The JSONPath '$.results[?(@.status=='failed')]' specified for the field 'found.$' could not be found in the input '{"results":1}'"#,
+        ),
+        (
+            json!({"results": true}),
+            r#"The JSONPath '$.results[?(@.status=='failed')]' specified for the field 'found.$' could not be found in the input '{"results":true}'"#,
         ),
         (
             json!({"results": [1, "failed", null, {"status": 1}, {"status": "failed"}]}),

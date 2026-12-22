@@ -35,12 +35,14 @@ impl Filter {
     }
 
     /// 一致した要素を元の順の配列で返す。以下は 2026-12-22 実測。
-    /// - 1 件でも配列、一致が無ければ空の配列。掛ける値が無いとき（実測は最後のフィールドが無い形だけ）も空の配列。
+    /// - 1 件でも配列、一致が無ければ空の配列。掛ける値が無いときも空の配列。
     /// - object は、それ自身を 1 個の要素として調べる。
-    /// - 配列でも object でもなければ `None`（呼び出し側が「見つからない」の実行時エラーにする）。
-    ///   実測は `null` と文字列だけで、数値と真偽値は同じとみなした。
+    /// - 配列でも object でもない値と、手前のパスがたどれない値で切れたときは `None`
+    ///   （呼び出し側が「見つからない」の実行時エラーにする）。後者の実測は `null` と文字列だけ
+    ///   （`Path::breaks_at_wrong_type`）。
     pub(super) fn select(&self, input: &Value, context: &Value) -> Result<Option<Value>, String> {
         let items = match self.base.find(input, context) {
+            None if self.base.breaks_at_wrong_type(input, context) => return Ok(None),
             None => &[],
             Some(Value::Array(items)) => items.as_slice(),
             Some(object @ Value::Object(_)) => std::slice::from_ref(object),
@@ -55,23 +57,20 @@ impl Filter {
         Ok(Some(Value::Array(found)))
     }
 
-    /// フィールドの無い要素は一致しない（2026-12-22 実測）。
-    ///
-    /// 型の違う比較は全体のエラーになる。実測は `[1, "failed", null, {"status": 1}, {"status": "failed"}]` の 1 件だけで、
-    /// どの要素が原因かは分からない。`{"status": 1}` と推測し、object でない要素は一致しないだけ、フィールドの値が
-    /// 文字列でなければ（`null` も）エラーとした。
+    /// 数値との比較だけが、ほかに一致する要素があっても全体のエラーになる。フィールドの無い要素と、
+    /// 値が `null`・真偽値・object・配列の要素は一致しないだけ（2026-12-22 実測）。
     fn matches(&self, item: &Value) -> Result<bool, String> {
         let value = self
             .fields
             .iter()
             .try_fold(item, |current, name| current.get(name));
         match value {
-            None => Ok(false),
             Some(Value::String(value)) => Ok(*value == self.expected),
-            Some(_) => Err(format!(
+            Some(Value::Number(_)) => Err(format!(
                 "Invalid comparison between different data types: {}",
                 self.base.text()
             )),
+            _ => Ok(false),
         }
     }
 }
@@ -170,12 +169,34 @@ mod tests {
     }
 
     #[test]
-    fn 文字列でない値との比較は_一致する要素があってもエラーにする() {
-        for value in [json!(1), json!(true), json!(null), json!(["x"]), json!({})] {
-            let input = json!({"r": [{"s": "x"}, {"s": value}]});
+    fn 数値との比較は_一致する要素が前後にあってもエラーにする() {
+        for results in [
+            json!([{"s": 1}]),
+            json!([{"s": 1}, {"s": "x"}]),
+            json!([{"s": "x"}, {"s": 1.5}]),
+            json!({"s": 1}),
+        ] {
             assert_eq!(
-                select("$.r[?(@.s=='x')]", &input).unwrap_err(),
+                select("$.r[?(@.s=='x')]", &json!({"r": results})).unwrap_err(),
                 "Invalid comparison between different data types: $.r[?(@.s=='x')]"
+            );
+        }
+    }
+
+    #[test]
+    fn 数値でも文字列でもない値は一致しないだけ() {
+        for value in [
+            json!(null),
+            json!(true),
+            json!(["x"]),
+            json!({"k": 1}),
+            json!({"s": "x"}),
+        ] {
+            let input = json!({"r": [{"s": value}, {"s": "x"}]});
+            assert_eq!(
+                select("$.r[?(@.s=='x')]", &input).unwrap(),
+                Some(json!([{"s": "x"}])),
+                "{input}"
             );
         }
     }
@@ -254,6 +275,34 @@ mod tests {
         );
         for value in [json!(null), json!("x"), json!(1), json!(true)] {
             assert_eq!(select(text, &json!({"r": value})).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn 手前のパスは_無ければ空の配列_たどれない値で切れたら見つからない() {
+        let empty = Some(json!([]));
+        for (text, input, expected) in [
+            // 2026-12-22 実測。
+            ("$.a.b[?(@.s=='x')]", json!({}), &empty),
+            ("$.a.b[?(@.s=='x')]", json!({"a": null}), &None),
+            ("$.a.b[?(@.s=='x')]", json!({"a": "s"}), &None),
+            // ここから下は未実測。
+            ("$.a.b[?(@.s=='x')]", json!({"a": {}}), &empty),
+            ("$.a.b[?(@.s=='x')]", json!({"a": 1}), &None),
+            ("$.a.b[?(@.s=='x')]", json!({"a": true}), &None),
+            ("$.a.b[?(@.s=='x')]", json!({"a": [{"b": []}]}), &None),
+            ("$.a.b.c[?(@.s=='x')]", json!({"a": {"b": null}}), &None),
+            ("$.a[0][?(@.s=='x')]", json!({}), &empty),
+            ("$.a[0][?(@.s=='x')]", json!({"a": []}), &empty),
+            ("$.a[0][?(@.s=='x')]", json!({"a": {}}), &None),
+            ("$.a[0].b[?(@.s=='x')]", json!({"a": [null]}), &None),
+            (
+                "$$.Execution.Input.a.b[?(@.s=='x')]",
+                json!({"a": null}),
+                &None,
+            ),
+        ] {
+            assert_eq!(&select(text, &input).unwrap(), expected, "{text} {input}");
         }
     }
 }
