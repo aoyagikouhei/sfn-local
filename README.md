@@ -54,11 +54,15 @@ services:
       - "8083:8083"
 ```
 
+For `cargo test` without another container, start the server inside the test process: see
+[docs/embedding.md](docs/embedding.md).
+
 ## Documentation
 
 - [docs/api.md](docs/api.md) — supported operations
 - [docs/asl.md](docs/asl.md) — supported ASL subset and how Lambda is invoked
 - [docs/configuration.md](docs/configuration.md) — environment variables
+- [docs/embedding.md](docs/embedding.md) — running the server inside a Rust test
 - [docs/caveats.md](docs/caveats.md) — known differences from Step Functions
 
 ## License
