@@ -44,7 +44,11 @@ impl Path {
                 let end = after
                     .find("']")
                     .ok_or_else(|| format!("unterminated bracket in path: {text}"))?;
-                segments.push(Segment::Field(after[..end].to_string()));
+                let name = &after[..end];
+                if is_name_list(name) {
+                    return Err(unsupported_path(text));
+                }
+                segments.push(Segment::Field(name.to_string()));
                 rest = &after[end + 2..];
             } else if let Some(after) = rest.strip_prefix('[') {
                 let end = after
@@ -182,6 +186,14 @@ fn assign(root: Value, fields: &[&str], value: Value) -> Option<Value> {
         .or_insert_with(|| Value::Object(Map::new()));
     *child = assign(child.take(), rest, value)?;
     Some(Value::Object(map))
+}
+
+/// `['` と `']` の間で、引用符の直後（空白は飛ばす）にカンマがあるか。あれば 1 つ目の名前はそこで閉じていて、
+/// 複数の名前の書き方（本物では有効な JSONPath）。`a,b` や `it's` は 1 つの名前として読む。
+fn is_name_list(name: &str) -> bool {
+    name.split('\'')
+        .skip(1)
+        .any(|rest| rest.trim_start().starts_with(','))
 }
 
 fn unsupported_path(text: &str) -> String {
@@ -341,6 +353,48 @@ mod tests {
             "$.a.length()",
         ] {
             assert!(Path::parse(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn 複数の名前を並べた書き方は未対応として弾く() {
+        for text in [
+            "$['a','b']",
+            "$['a', 'b']",
+            "$['a' ,'b','c']",
+            "$['','']",
+            "$['a',\"b\",'c']",
+            "$['a',0,'c']",
+            "$.x['a','b'].y",
+            "$$['a','b']",
+        ] {
+            let error = Path::parse(text).unwrap_err();
+            assert!(error.starts_with("unsupported path"), "{text}: {error}");
+            let error = TemplateValue::parse(text).unwrap_err();
+            assert!(error.starts_with("unsupported path"), "{text}: {error}");
+        }
+        // フィルタの手前も同じ。
+        let error = TemplateValue::parse("$['a','b'][?(@.c=='d')]").unwrap_err();
+        assert!(error.starts_with("unsupported path"), "{error}");
+    }
+
+    #[test]
+    fn 引用符やカンマを含む_1_つの名前は読める() {
+        for (text, name) in [
+            ("$['a,b']", "a,b"),
+            ("$['it's']", "it's"),
+            ("$[',']", ","),
+            ("$['a,'b']", "a,'b"),
+            ("$['a'b'c']", "a'b'c"),
+        ] {
+            let mut input = Map::new();
+            input.insert(name.to_string(), json!(1));
+            let path = Path::parse(text).unwrap();
+            assert_eq!(
+                path.select(&input.into(), &Value::Null),
+                Ok(json!(1)),
+                "{text}"
+            );
         }
     }
 

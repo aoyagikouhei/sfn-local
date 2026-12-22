@@ -11,7 +11,7 @@ failing halfway through an execution.
 | States | `Task`, `Choice`, `Wait`, `Map` (`DISTRIBUTED` only, see [Map](#map)), `Pass`, `Succeed`, `Fail` |
 | Paths | `InputPath`, `OutputPath`, `ResultPath`, including `null` |
 | Templates | `Parameters`, `ResultSelector`, `ItemSelector` with `.$` fields |
-| JSONPath | reference paths only: `$`, `$.a.b`, `$['a b']`, `$.a[0]`, and the context object `$$` |
+| JSONPath | reference paths only: `$`, `$.a.b`, `$['a b']`, `$.a[0]`, and the context object `$$`. Several names in one bracket (`$['a','b']`) are rejected |
 | JSONPath filter | `$.results[?(@.status=='failed')]`, only in `Parameters`, `ResultSelector` and `ItemSelector`. See [Filters](#filters). |
 | Intrinsic functions | `States.JsonToString(<path>)` only, in templates, `ErrorPath` and `CausePath`. See [States.JsonToString](#statesjsontostring). |
 | Context object | `$$.Execution.{Id,Input,Name,RoleArn,StartTime}`, `$$.StateMachine.{Id,Name}`, `$$.State.{Name,EnteredTime,RetryCount}`, and `$$.Map.Item.{Index,Value,Source}` in `ItemSelector` |
