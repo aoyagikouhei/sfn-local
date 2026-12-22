@@ -24,16 +24,14 @@ Known differences from the real Step Functions.
   - the cause for an unresolved `InputPath` or `OutputPath` is `Invalid path '$.a' : No results for path: $['a']` on the real
     service and `Invalid path '$.a': No results` in sfn-local.
 - Measured on the real service on 2026-12-22 and still different in sfn-local:
-  - a Task that times out has no `cause`, and a `Catch` receives `"Cause": ""`; sfn-local uses `Task timed out.` for both;
-  - the cause of a failed `lambda:invoke` function is written without spaces; sfn-local keeps the text Lambda returned (which is
-    what the real service does for a function ARN in `Resource`);
   - `StopExecution` checks the execution ARN as the real service does, but `DescribeExecution` in sfn-local is less strict (the real
     `DescribeExecution` was not measured). For `StopExecution`, `InvalidArn` says what is wrong (`Resource type not valid in this
     context: stateMachine`) and also covers another service, another region or a missing execution name; another account is an
     `AccessDeniedException`; an empty or too long ARN is a `ValidationException`;
   - a field of the wrong type returns `com.amazon.coral.service#SerializationException` with a `Message`; in sfn-local only
     `ListExecutions` and `StopExecution` do so;
-  - the messages for a `Wait` state with none or several of its four fields, or with a path that is not a reference path.
+  - for a `Timestamp` that is not an RFC 3339 time, the real message says so; sfn-local rejects every `Timestamp` as unsupported;
+  - the message for a state with neither `Next` nor `End`.
 - There is no 25,000-event limit on an execution, so a loop that never ends runs forever unless the definition has `TimeoutSeconds`.
 - Not measured on the real service, so sfn-local follows the documentation or the same protocol elsewhere:
   `CreateStateMachine` validation order and messages, `SerializationException` for a body that is not JSON,
@@ -49,7 +47,10 @@ Known differences from the real Step Functions.
   sfn-local treats the other shapes the same way: a missing field or an index past the end of an array gives `[]`, and any
   other value that cannot be followed (a number, a boolean, a field of an array, an index of a non-array) fails.
 - Not measured: where a key that `ResultPath` overwrites ends up. sfn-local keeps it in place.
-- Not measured for `Wait`: combining `SecondsPath` with `InputPath`.
+- Not measured for `Wait`: combining `SecondsPath` with `InputPath`, and the messages for paths that are not reference paths other
+  than `$$...`, `s` and `$.a[*]` (sfn-local uses its own text).
+- Not measured for a failed `lambda:invoke` function: the cause when the body has no `errorType` (sfn-local removes the spaces
+  there too if the body is JSON), and whether `\uXXXX` escapes in the body are kept (sfn-local writes the characters themselves).
 - Not measured for `Fail` and `States.JsonToString`: the message for having both `Error` and `ErrorPath` (or `Cause` and
   `CausePath`), a fixed `"Error": ""` (sfn-local returns `"error": ""`), spaces around the argument of the function (sfn-local
   allows them), and whether the real service accepts a filter there.

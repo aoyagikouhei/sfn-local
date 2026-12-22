@@ -8,7 +8,7 @@ use crate::asl::definition::State;
 use crate::asl::path::render_template;
 use crate::asl::task::{Resource, Task};
 
-use super::lambda::Lambda;
+use super::lambda::{CauseText, Lambda};
 use super::retry::{Outcome, Retries, TIMEOUT, catch};
 use super::{Failure, RUNTIME, Run, Terminal, finish, input_of};
 
@@ -36,7 +36,13 @@ pub(super) async fn run_task(
             invoke(run.lambda, &task.resource, &parameters),
         )
         .await
-        .unwrap_or_else(|_| Err(Failure::new(TIMEOUT, "Task timed out.")));
+        // 時間切れに cause は無い（2026-12-22 実測）。
+        .unwrap_or_else(|_| {
+            Err(Failure {
+                error: TIMEOUT.into(),
+                cause: None,
+            })
+        });
 
         let failure = match attempt {
             Ok(result) => {
@@ -70,7 +76,12 @@ async fn invoke(
                 })?;
             let invocation_type = parameters.get("InvocationType").and_then(Value::as_str);
             let invocation = lambda
-                .invoke(function, parameters.get("Payload"), invocation_type)
+                .invoke(
+                    function,
+                    parameters.get("Payload"),
+                    invocation_type,
+                    CauseText::Compact,
+                )
                 .await?;
             // 本物はほかに SdkHttpMetadata と SdkResponseMetadata を付ける（sfn-local は付けない）。
             Ok(json!({
@@ -80,7 +91,7 @@ async fn invoke(
             }))
         }
         Resource::LambdaFunction(function) => Ok(lambda
-            .invoke(function, Some(parameters), None)
+            .invoke(function, Some(parameters), None, CauseText::AsReturned)
             .await?
             .payload),
     }
