@@ -1,25 +1,32 @@
 //! ASL（Amazon States Language）の定義の読み込み。sfn-local が実行できない定義は、読み込みの時点で
 //! `UNSUPPORTED_BY_SFN_LOCAL` として弾く（実行してから途中で止まるより、原因が近い）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
 
 use super::choice::{Choice, parse_choice};
 use super::fail::{Fail, parse_fail};
-use super::path::{Path, validate_template};
+use super::fields::{
+    optional_str, optional_u64, path, required_str, result_path, schema, template, unsupported,
+};
+use super::map::{MapState, parse_map};
+use super::path::Path;
 use super::task::{Task, parse_task};
 use super::wait::{Wait, parse_wait};
 
-const SCHEMA: &str = "SCHEMA_VALIDATION_FAILED";
-const UNSUPPORTED: &str = "UNSUPPORTED_BY_SFN_LOCAL";
-
 #[derive(Debug, Clone)]
 pub struct Definition {
-    pub start_at: String,
-    pub states: HashMap<String, State>,
+    pub flow: Flow,
     /// トップレベルの TimeoutSeconds。超えた実行は TIMED_OUT になる。
     pub timeout_seconds: Option<u64>,
+}
+
+/// `StartAt` と `States` の組。`Next` の先はこの中だけで探す。
+#[derive(Debug, Clone)]
+pub struct Flow {
+    pub start_at: String,
+    pub states: HashMap<String, State>,
 }
 
 #[derive(Debug, Clone)]
@@ -41,6 +48,7 @@ pub enum StateKind {
     Task(Box<Task>),
     Choice(Choice),
     Wait(Wait),
+    Map(Box<MapState>),
     Succeed,
     Fail(Fail),
 }
@@ -56,21 +64,47 @@ pub fn parse(text: &str) -> Result<Definition, String> {
     if root.get("QueryLanguage").and_then(Value::as_str) == Some("JSONata") {
         return Err(unsupported("JSONata", "/QueryLanguage"));
     }
-    let start_at = required_str(&root, "StartAt", "")?;
-    let timeout_seconds = optional_u64(&root, "TimeoutSeconds", "")?;
-    let Some(Value::Object(raw_states)) = root.get("States") else {
+    let definition = Definition {
+        timeout_seconds: optional_u64(&root, "TimeoutSeconds", "")?,
+        flow: parse_flow(&root, "")?,
+    };
+    check_unique_names(&definition.flow, &mut HashSet::new())?;
+    Ok(definition)
+}
+
+/// ステート名は、入れ子の中も含めた定義の全体で一意（ASL の仕様。本物の文言は未実測）。
+fn check_unique_names<'a>(flow: &'a Flow, seen: &mut HashSet<&'a str>) -> Result<(), String> {
+    for (name, state) in &flow.states {
+        if !seen.insert(name) {
+            let message = format!("the state name '{name}' is used more than once");
+            return Err(schema(&message, ""));
+        }
+        if let StateKind::Map(map) = &state.kind {
+            check_unique_names(&map.processor, seen)?;
+        }
+    }
+    Ok(())
+}
+
+/// `pointer` は `StartAt` と `States` を持つ object の位置（いちばん外なら空）。
+pub(super) fn parse_flow(raw: &Map<String, Value>, pointer: &str) -> Result<Flow, String> {
+    let start_at = required_str(raw, "StartAt", pointer)?;
+    let Some(Value::Object(raw_states)) = raw.get("States") else {
         return Err(schema(
             "the field 'States' is required and must be an object",
-            "",
+            pointer,
         ));
     };
     if raw_states.is_empty() {
-        return Err(schema("the field 'States' must not be empty", "/States"));
+        return Err(schema(
+            "the field 'States' must not be empty",
+            &format!("{pointer}/States"),
+        ));
     }
 
     let mut states = HashMap::new();
     for (name, raw) in raw_states {
-        let pointer = format!("/States/{name}");
+        let pointer = format!("{pointer}/States/{name}");
         let Value::Object(raw) = raw else {
             return Err(schema("a state must be a JSON object", &pointer));
         };
@@ -80,7 +114,7 @@ pub fn parse(text: &str) -> Result<Definition, String> {
     if !states.contains_key(&start_at) {
         return Err(schema(
             &format!("missing 'Next' target: {start_at}"),
-            "/StartAt",
+            &format!("{pointer}/StartAt"),
         ));
     }
     for (name, state) in &states {
@@ -88,6 +122,9 @@ pub fn parse(text: &str) -> Result<Definition, String> {
         match &state.kind {
             StateKind::Task(task) => {
                 targets.extend(task.catch.iter().map(|catcher| &catcher.next));
+            }
+            StateKind::Map(map) => {
+                targets.extend(map.catch.iter().map(|catcher| &catcher.next));
             }
             StateKind::Choice(choice) => targets.extend(choice.targets()),
             StateKind::Pass { .. }
@@ -99,22 +136,19 @@ pub fn parse(text: &str) -> Result<Definition, String> {
             if !states.contains_key(target) {
                 return Err(schema(
                     &format!("missing 'Next' target: {target}"),
-                    &format!("/States/{name}"),
+                    &format!("{pointer}/States/{name}"),
                 ));
             }
         }
     }
 
-    Ok(Definition {
-        start_at,
-        states,
-        timeout_seconds,
-    })
+    Ok(Flow { start_at, states })
 }
 
 fn parse_state(raw: &Map<String, Value>, pointer: &str) -> Result<State, String> {
+    let is_map = raw.get("Type").and_then(Value::as_str) == Some("Map");
     for field in ["Assign", "Arguments", "Output", "Items", "ItemSelector"] {
-        if raw.contains_key(field) {
+        if raw.contains_key(field) && !(is_map && field == "ItemSelector") {
             return Err(unsupported(&format!("the field '{field}'"), pointer));
         }
     }
@@ -130,7 +164,8 @@ fn parse_state(raw: &Map<String, Value>, pointer: &str) -> Result<State, String>
         "Fail" => StateKind::Fail(parse_fail(raw, pointer)?),
         "Choice" => StateKind::Choice(parse_choice(raw, pointer)?),
         "Wait" => StateKind::Wait(parse_wait(raw, pointer)?),
-        "Parallel" | "Map" => {
+        "Map" => StateKind::Map(Box::new(parse_map(raw, pointer)?)),
+        "Parallel" => {
             return Err(unsupported(
                 &format!("the state type '{kind_name}'"),
                 pointer,
@@ -176,114 +211,6 @@ fn parse_state(raw: &Map<String, Value>, pointer: &str) -> Result<State, String>
     })
 }
 
-/// InputPath・OutputPath。無ければ `$`、`null` なら `None`（`{}` を渡す）。
-pub(super) fn path(
-    raw: &Map<String, Value>,
-    field: &str,
-    pointer: &str,
-) -> Result<Option<Path>, String> {
-    match raw.get(field) {
-        None => Ok(Some(Path::parse("$").expect("$ は読める"))),
-        Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) => Path::parse(text).map(Some).map_err(|e| {
-            // 参照パスが要る ResultPath では、フィルタなどは未対応ではなく定義の誤り（ASL の仕様）。
-            let prefix = if field == "ResultPath" {
-                SCHEMA
-            } else {
-                prefix(&e)
-            };
-            format!("{prefix}: {e} at {pointer}/{field}")
-        }),
-        Some(_) => Err(schema(
-            &format!("'{field}' must be a string or null"),
-            pointer,
-        )),
-    }
-}
-
-pub(super) fn result_path(raw: &Map<String, Value>, pointer: &str) -> Result<Option<Path>, String> {
-    let path = path(raw, "ResultPath", pointer)?;
-    if let Some(path) = &path
-        && (path.is_context() || !path.is_fields_only())
-    {
-        return Err(schema(
-            "'ResultPath' must be a path of field names under '$'",
-            pointer,
-        ));
-    }
-    Ok(path)
-}
-
-pub(super) fn template(
-    raw: &Map<String, Value>,
-    field: &str,
-    pointer: &str,
-) -> Result<Option<Value>, String> {
-    let Some(value) = raw.get(field) else {
-        return Ok(None);
-    };
-    validate_template(value, &format!("{pointer}/{field}"))
-        .map_err(|e| format!("{}: {e}", prefix(&e)))?;
-    Ok(Some(value.clone()))
-}
-
-/// 本物では有効だが sfn-local が未対応の書き方と、壊れた書き方を分ける。
-pub(super) fn prefix(error: &str) -> &'static str {
-    if error.starts_with("intrinsic") || error.starts_with("unsupported") {
-        UNSUPPORTED
-    } else {
-        SCHEMA
-    }
-}
-
-pub(super) fn required_str(
-    raw: &Map<String, Value>,
-    field: &str,
-    pointer: &str,
-) -> Result<String, String> {
-    optional_str(raw, field, pointer)?
-        .ok_or_else(|| schema(&format!("the field '{field}' is required"), pointer))
-}
-
-pub(super) fn optional_str(
-    raw: &Map<String, Value>,
-    field: &str,
-    pointer: &str,
-) -> Result<Option<String>, String> {
-    match raw.get(field) {
-        None => Ok(None),
-        Some(Value::String(text)) => Ok(Some(text.clone())),
-        Some(_) => Err(schema(&format!("'{field}' must be a string"), pointer)),
-    }
-}
-
-pub(super) fn optional_u64(
-    raw: &Map<String, Value>,
-    field: &str,
-    pointer: &str,
-) -> Result<Option<u64>, String> {
-    match raw.get(field) {
-        None => Ok(None),
-        Some(value) => value.as_u64().map(Some).ok_or_else(|| {
-            schema(
-                &format!("'{field}' must be a non-negative integer"),
-                pointer,
-            )
-        }),
-    }
-}
-
-pub(super) fn schema(message: &str, pointer: &str) -> String {
-    let at = if pointer.is_empty() { "/" } else { pointer };
-    format!("{SCHEMA}: {message} at {at}")
-}
-
-/// 本物は受け付けるが sfn-local がまだ実行できないもの。本物には無い前置き。
-pub(super) fn unsupported(what: &str, pointer: &str) -> String {
-    let at = if pointer.is_empty() { "/" } else { pointer };
-    format!("{UNSUPPORTED}: {what} is not supported by sfn-local yet at {at}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::task::{DEFAULT_TASK_TIMEOUT_SECONDS, Resource};
@@ -309,7 +236,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(definition.timeout_seconds, Some(840));
-        let StateKind::Task(task) = &definition.states["Invoke"].kind else {
+        let StateKind::Task(task) = &definition.flow.states["Invoke"].kind else {
             panic!("Task のはず");
         };
         assert_eq!(task.resource, Resource::LambdaInvoke);
