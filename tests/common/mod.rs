@@ -208,6 +208,13 @@ impl Harness {
     }
 }
 
+/// 実行が始まってから終わるまでの秒数。引き算の誤差で 0.2 秒が 0.19999… にならないよう、ミリ秒に丸める。
+pub fn elapsed(described: &Value) -> f64 {
+    let seconds =
+        described["stopDate"].as_f64().unwrap() - described["startDate"].as_f64().unwrap();
+    (seconds * 1000.0).round() / 1000.0
+}
+
 /// 偽の Lambda の応答。
 #[derive(Clone)]
 pub struct LambdaReply {

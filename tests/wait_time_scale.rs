@@ -4,12 +4,8 @@ mod common;
 
 use std::time::Duration;
 
-use common::{FakeLambda, Harness, LambdaReply};
+use common::{FakeLambda, Harness, LambdaReply, elapsed};
 use serde_json::{Value, json};
-
-fn elapsed(described: &Value) -> f64 {
-    described["stopDate"].as_f64().unwrap() - described["startDate"].as_f64().unwrap()
-}
 
 /// `$$.State.RetryCount` を渡して Lambda を呼ぶだけの定義。
 fn invoking(fields: Value) -> Value {
