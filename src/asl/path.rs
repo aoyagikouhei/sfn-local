@@ -188,11 +188,12 @@ fn assign(root: Value, fields: &[&str], value: Value) -> Option<Value> {
     Some(Value::Object(map))
 }
 
-/// `['` と `']` の間が `a','b` のように区切られているか（複数の名前の書き方。本物では有効な JSONPath）。
-/// `a,b` や `it's` は 1 つの名前として読む。
+/// `['` と `']` の間で、引用符の直後（空白は飛ばす）にカンマがあるか。あれば 1 つ目の名前はそこで閉じていて、
+/// 複数の名前の書き方（本物では有効な JSONPath）。`a,b` や `it's` は 1 つの名前として読む。
 fn is_name_list(name: &str) -> bool {
-    let parts: Vec<&str> = name.split('\'').collect();
-    parts.len() > 2 && parts[1..parts.len() - 1].iter().any(|p| p.trim() == ",")
+    name.split('\'')
+        .skip(1)
+        .any(|rest| rest.trim_start().starts_with(','))
 }
 
 fn unsupported_path(text: &str) -> String {
@@ -362,6 +363,8 @@ mod tests {
             "$['a', 'b']",
             "$['a' ,'b','c']",
             "$['','']",
+            "$['a',\"b\",'c']",
+            "$['a',0,'c']",
             "$.x['a','b'].y",
             "$$['a','b']",
         ] {
@@ -381,7 +384,6 @@ mod tests {
             ("$['a,b']", "a,b"),
             ("$['it's']", "it's"),
             ("$[',']", ","),
-            ("$['a',b']", "a',b"),
             ("$['a,'b']", "a,'b"),
             ("$['a'b'c']", "a'b'c"),
         ] {
