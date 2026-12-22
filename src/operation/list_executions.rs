@@ -95,7 +95,7 @@ fn list(app: &App, body: &[u8]) -> Result<ListExecutionsResponse, ApiError> {
     // ここから下の `ValidationException` には件数が付かない（2026-12-22 実測）。3 つの間の順は未実測。
     let arn = match (state_machine_arn, map_run_arn) {
         (Some(arn), None) => arn,
-        // Map Run は持たないので、どれも無い Map Run として断る（無い Map Run の応答は 2026-12-22 実測）。
+        // Map Run は API から見えないので、どれも無い Map Run として断る（無い Map Run の応答は 2026-12-22 実測）。
         // 本物が ARN の形をどう見るかは未実測で、中身は見ない。
         (None, Some(map_run_arn)) => return Err(ApiError::resource_not_found(&map_run_arn)),
         _ => {

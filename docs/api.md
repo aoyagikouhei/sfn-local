@@ -59,8 +59,8 @@ Returns the executions of `stateMachineArn`, the most recently started first. Ea
 - `maxResults`: 0 to 1000. Without it, or with `0`, a page has up to 100 executions. The filter is applied before the page is cut.
 - `nextToken` is present only when there is more. Executions that start between two pages do not shift the next page. As on the real
   service, `maxResults`, `statusFilter` and even `stateMachineArn` may change between pages.
-- `mapRunArn` always fails with `ResourceNotFound`, because sfn-local has no Map Runs. Giving both ARNs or neither fails with
-  `ValidationException`.
+- `mapRunArn` always fails with `ResourceNotFound`, because Map Runs are not visible through the API. Giving both ARNs or
+  neither fails with `ValidationException`.
 - An `EXPRESS` state machine fails with `StateMachineTypeNotSupported`. A state machine ARN with a version (`...:1`) gives an empty
   list if the state machine exists.
 

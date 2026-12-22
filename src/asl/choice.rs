@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value};
 
-use super::definition::{optional_str, required_str, schema, unsupported};
+use super::fields::{optional_str, required_str, schema, unsupported};
 use super::path::Path;
 
 #[derive(Debug, Clone)]

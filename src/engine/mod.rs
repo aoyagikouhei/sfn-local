@@ -1,7 +1,11 @@
-//! 実行エンジン。ステートを順にたどり、Task で Lambda を呼ぶ。実行ごとに 1 つの tokio タスクで動く。Task ステートの実行は `task`、Wait ステートは `wait`。
+//! 実行エンジン。ステートを順にたどり、Task で Lambda を呼ぶ。実行ごとに 1 つの tokio タスクで動く。Task ステートの実行は `task`、Wait ステートは `wait`、Map ステートは `map`、
+//! Retry・Catch は `retry`、コンテキストオブジェクトは `context`。
 
+mod context;
 pub mod executions;
 pub mod lambda;
+mod map;
+mod retry;
 mod task;
 mod wait;
 
@@ -10,14 +14,16 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::asl::definition::{Definition, State, StateKind};
+use crate::asl::definition::{Flow, State, StateKind};
 use crate::asl::path::{Path, render_template};
 use crate::store::{Execution, StateMachine, Status, Store};
-use crate::time::{iso8601, now_millis};
+use crate::time::now_millis;
 
+use self::context::Context;
 use self::executions::Executions;
 use self::lambda::Lambda;
-use self::task::{TaskOutcome, run_task};
+use self::map::run_map;
+use self::task::run_task;
 use self::wait::run_wait;
 
 /// ステートの失敗（`Error` と `Cause`）。
@@ -73,11 +79,11 @@ pub fn spawn(
 async fn run(lambda: &Lambda, state_machine: &StateMachine, execution: &Execution) -> Status {
     let definition = &state_machine.definition;
     let input: Value = serde_json::from_str(&execution.input).unwrap_or(Value::Null);
-    let context = Context {
-        state_machine,
-        execution,
+    let run = Run {
+        lambda,
+        context: Context::new(state_machine, execution, input.clone()),
     };
-    let walk = walk(lambda, definition, &context, input);
+    let walk = walk(&run, &definition.flow, input);
 
     let result = match definition.timeout_seconds {
         Some(seconds) => match tokio::time::timeout(Duration::from_secs(seconds), walk).await {
@@ -123,48 +129,20 @@ impl From<Failure> for Terminal {
     }
 }
 
-struct Context<'a> {
-    state_machine: &'a StateMachine,
-    execution: &'a Execution,
+/// 1 つの実行の中で変わらないもの。ステートをたどる関数はこれを受け取る。
+struct Run<'a> {
+    lambda: &'a Lambda,
+    context: Context<'a>,
 }
 
-impl Context<'_> {
-    /// コンテキストオブジェクト（`$$`）。
-    fn object(&self, state_name: &str, entered_ms: i64, retry_count: u64) -> Value {
-        json!({
-            "Execution": {
-                "Id": self.execution.arn,
-                "Input": serde_json::from_str::<Value>(&self.execution.input).unwrap_or(Value::Null),
-                "Name": self.execution.name,
-                "RoleArn": self.state_machine.role_arn,
-                "StartTime": iso8601(self.execution.start_ms),
-            },
-            "StateMachine": {
-                "Id": self.state_machine.arn,
-                "Name": self.state_machine.name,
-            },
-            "State": {
-                "Name": state_name,
-                "EnteredTime": iso8601(entered_ms),
-                "RetryCount": retry_count,
-            },
-        })
-    }
-}
-
-async fn walk(
-    lambda: &Lambda,
-    definition: &Definition,
-    context: &Context<'_>,
-    mut input: Value,
-) -> Result<Value, Terminal> {
-    let mut name = definition.start_at.clone();
+async fn walk(run: &Run<'_>, flow: &Flow, mut input: Value) -> Result<Value, Terminal> {
+    let mut name = flow.start_at.clone();
     loop {
         // Pass と Choice だけのループには待ちが無い。ここで譲らないと、TimeoutSeconds も、ほかの実行も動かない。
         tokio::task::yield_now().await;
-        let state = &definition.states[&name];
+        let state = &flow.states[&name];
         let entered_ms = now_millis();
-        let object = context.object(&name, entered_ms, 0);
+        let object = run.context.object(&name, entered_ms, 0);
         let (output, next) = match &state.kind {
             StateKind::Fail(fail) => {
                 let (error, cause) = fail.evaluate(&input, &object).map_err(Failure::runtime)?;
@@ -204,11 +182,12 @@ async fn walk(
                 (output_of(state, merged, &object)?, state.next.clone())
             }
             StateKind::Task(task) => {
-                match run_task(lambda, task, state, &name, context, entered_ms, &input).await? {
-                    TaskOutcome::Done(output) => (output, state.next.clone()),
-                    // Catch の遷移先には OutputPath を掛けない（ASL の仕様の読み。本物では未実測）。
-                    TaskOutcome::Caught(merged, next) => (merged, Some(next)),
-                }
+                let outcome = run_task(run, task, state, &name, entered_ms, &input).await?;
+                outcome.transition(state)
+            }
+            StateKind::Map(map) => {
+                let outcome = run_map(run, map, state, &name, entered_ms, &input).await?;
+                outcome.transition(state)
             }
         };
         match next {
@@ -243,6 +222,23 @@ fn select(path: &Option<Path>, value: &Value, context: &Value) -> Result<Value, 
         Some(path) => path.select(value, context).map_err(Failure::runtime),
         None => Ok(json!({})),
     }
+}
+
+/// 結果に ResultSelector・ResultPath・OutputPath を順に掛けて、ステートの出力にする。
+fn finish(
+    state: &State,
+    result_selector: &Option<Value>,
+    result_path: &Option<Path>,
+    input: &Value,
+    result: Value,
+    context: &Value,
+) -> Result<Value, Failure> {
+    let selected = match result_selector {
+        Some(template) => render_template(template, &result, context).map_err(Failure::runtime)?,
+        None => result,
+    };
+    let merged = apply_result_path(result_path, input.clone(), selected)?;
+    output_of(state, merged, context)
 }
 
 /// ResultPath。`null` なら結果を捨てて入力をそのまま渡す。

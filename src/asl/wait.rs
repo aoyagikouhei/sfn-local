@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value};
 
-use super::definition::{required_str, schema, unsupported};
+use super::fields::{required_str, schema, unsupported};
 use super::path::Path;
 
 /// `Seconds` の直書きの上限。`SecondsPath` の値には掛からない（2026-12-22 実測）。
