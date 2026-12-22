@@ -40,3 +40,5 @@ Known differences from the real Step Functions.
 - Not measured for `Fail` and `States.JsonToString`: the message for having both `Error` and `ErrorPath` (or `Cause` and
   `CausePath`), a fixed `"Error": ""` (sfn-local returns `"error": ""`), spaces around the argument of the function (sfn-local
   allows them), and whether the real service accepts a filter there.
+- Not measured: the request body when `Payload` of `lambda:invoke` is a string, for example from `States.JsonToString`. sfn-local
+  sends it as a JSON string, with quotes.
