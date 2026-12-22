@@ -55,7 +55,6 @@ impl Failure {
 }
 
 const RUNTIME: &str = "States.Runtime";
-const NO_CHOICE_MATCHED: &str = "States.NoChoiceMatched";
 
 /// 実行を始める。StartExecution の応答は待たずに返す。
 pub fn spawn(
@@ -187,7 +186,7 @@ async fn walk(
                 let next = choice
                     .select(&effective, &object)
                     .map_err(Failure::runtime)?
-                    .ok_or_else(|| no_choice_matched(&name))?
+                    .ok_or_else(no_choice_matched)?
                     .to_string();
                 (output_of(state, effective, &object)?, Some(next))
             }
@@ -224,11 +223,10 @@ async fn walk(
     }
 }
 
-/// どの規則にも合わず `Default` も無い。Cause の文言は本物では未実測。
-fn no_choice_matched(name: &str) -> Failure {
-    Failure::with_cause(
-        NO_CHOICE_MATCHED,
-        format!("No choice rule matched and the state '{name}' has no 'Default'."),
+/// どの規則にも合わず `Default` も無い。`States.NoChoiceMatched` ではなく、Catch でも拾えない（2026-12-22 実測）。
+fn no_choice_matched() -> Failure {
+    Failure::runtime(
+        "Failed to transition out of the state. The state does not point to a next state.".into(),
     )
 }
 

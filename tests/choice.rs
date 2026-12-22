@@ -137,7 +137,7 @@ async fn input_path_と_output_path_でコンテキストオブジェクトを�
 }
 
 #[tokio::test]
-async fn どれにも合わず_default_も無ければ_no_choice_matched_で失敗する() {
+async fn どれにも合わず_default_も無ければ_states_runtime_で失敗する() {
     let harness = Harness::start().await;
     let definition = branching(json!({
         "Choices": [{"Variable": "$.status", "StringEquals": "DONE", "Next": "A"}]
@@ -147,8 +147,12 @@ async fn どれにも合わず_default_も無ければ_no_choice_matched_で失�
         .run("example", definition, json!({"status": "RUNNING"}))
         .await;
     assert_eq!(described["status"], "FAILED");
-    assert_eq!(described["error"], "States.NoChoiceMatched");
-    assert!(described["cause"].as_str().unwrap().contains("'C'"));
+    // 2026-12-22 実測。`States.NoChoiceMatched` ではない。本物の cause はこの前に前置きが付く（sfn-local は付けない）。
+    assert_eq!(described["error"], "States.Runtime");
+    assert_eq!(
+        described["cause"],
+        "Failed to transition out of the state. The state does not point to a next state."
+    );
 }
 
 #[tokio::test]
@@ -156,13 +160,20 @@ async fn string_equals_の_variable_が解決できなければ_default_があ�
 {
     let harness = Harness::start().await;
     let definition = branching(json!({
-        "Choices": [{"Variable": "$.status", "StringEquals": "DONE", "Next": "A"}],
+        "Choices": [{"Variable": "$.status[0]", "StringEquals": "DONE", "Next": "A"}],
         "Default": "Z"
     }));
 
-    let described = harness.run("example", definition, json!({})).await;
-    assert_eq!(described["status"], "FAILED");
-    assert_eq!(described["error"], "States.Runtime");
+    // 文言は 2026-12-22 実測。空の配列の添字は、テンプレートと違って `null` にしない（本物では未実測）。
+    for (name, input) in [("missing", json!({})), ("empty", json!({"status": []}))] {
+        let described = harness.run(name, definition.clone(), input).await;
+        assert_eq!(described["status"], "FAILED");
+        assert_eq!(described["error"], "States.Runtime");
+        assert_eq!(
+            described["cause"],
+            "Invalid path '$.status[0]': The choice state's condition path references an invalid value."
+        );
+    }
 }
 
 #[tokio::test]
