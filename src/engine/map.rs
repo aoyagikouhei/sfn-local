@@ -34,7 +34,7 @@ pub(super) async fn run_map(
         let object = run.context.object(name, entered_ms, retries.count);
         // ここでの失敗は Map 自身の Catch でも拾えない（ItemsPath は 2026-12-22 実測。ItemSelector は未実測）。
         let inputs = child_inputs(map, &effective, &object)?;
-        match run_children(run, map, inputs).await {
+        match run_children(run, map, name, inputs).await {
             Ok(results) => {
                 let (selector, path) = (&map.result_selector, &map.result_path);
                 let output = finish(state, selector, path, input, results.into(), &object)?;
@@ -78,6 +78,7 @@ fn child_inputs(map: &MapState, input: &Value, context: &Value) -> Result<Vec<Va
 async fn run_children(
     run: &Run<'_>,
     map: &MapState,
+    name: &str,
     inputs: Vec<Value>,
 ) -> Result<Vec<Value>, Failure> {
     // 本物は `Label` を書かなければ UUID。実行のたびに変わるかは未実測。
@@ -94,8 +95,13 @@ async fn run_children(
         }
         match running.next().await {
             Some((index, Ok(output))) => results[index] = output,
-            // 子のエラー名と cause は親に出ない（2026-12-22 実測）。
-            Some((_, Err(_))) => {
+            // 子のエラー名と cause は親に出ない（2026-12-22 実測）。本物なら子の実行を見れば分かるが、
+            // sfn-local は子の実行を見せないので、ここで出さないと原因がどこにも残らない。
+            Some((index, Err(Terminal::Failed { error, cause }))) => {
+                let (error, cause) = (error.unwrap_or_default(), cause.unwrap_or_default());
+                eprintln!(
+                    "sfn-local: child {index} of the Map state '{name}' failed: {error}: {cause}"
+                );
                 return Err(Failure::new(
                     "States.ExceedToleratedFailureThreshold",
                     "The specified tolerated failure threshold was exceeded",

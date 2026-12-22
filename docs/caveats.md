@@ -56,7 +56,8 @@ Known differences from the real Step Functions.
 - `Map` ([asl.md](asl.md#map)):
   - child executions and Map Runs are not visible through the API (no `ListMapRuns`, `DescribeMapRun` or `mapRunArn`);
   - without `MaxConcurrency` all the children start at once. If your local Lambda handles one request at a time, the time a call
-    waits there counts toward the `TimeoutSeconds` of its Task;
+    waits there counts toward the `TimeoutSeconds` of its Task. Each call also needs a connection of its own, so with thousands
+    of items set `MaxConcurrency` or raise the open file limit;
   - when a child fails, the real service may still start another one before it stops (seen once with `MaxConcurrency: 1`);
     sfn-local starts none;
   - not measured: `Retry` on a Map state, a failing `ItemSelector` (sfn-local fails the execution with `States.Runtime` before any

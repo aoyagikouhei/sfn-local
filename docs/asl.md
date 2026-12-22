@@ -67,8 +67,8 @@ is supported.
 - Each child is an execution of its own: inside it, `$$.Execution` and `$$.StateMachine.Id` are those of the child, and there is
   no `$$.Map`. It is not visible through the API, though: `DescribeExecution` does not find it.
 - If a child fails, for any reason, the other children stop at once and the Map state fails with
-  `States.ExceedToleratedFailureThreshold`. The error of the child is not reported, as on the real service; the child's Lambda
-  function is the place to look.
+  `States.ExceedToleratedFailureThreshold`. As on the real service, the error of the child is not in the result. sfn-local
+  writes it to stderr: `sfn-local: child 0 of the Map state 'M' failed: <error>: <cause>`.
 - If `ItemsPath` does not resolve, the execution fails with `States.ReferencePathConflict`. If its value is neither an array nor an
   object, it fails with `States.Runtime`. `Catch` does not match either of them.
 - The top-level `TimeoutSeconds` stops the children too.
