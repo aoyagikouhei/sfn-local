@@ -145,6 +145,8 @@ async fn run_children(
                     previous = child.last;
                     trail.last = child.record(Body::map_iteration("Succeeded", name, index));
                 }
+                // 待ちの無い子が続いても、TimeoutSeconds と StopExecution が効くように譲る。
+                tokio::task::yield_now().await;
             }
             // INLINE の子の Error と Cause は、そのまま Map のものになる（2026-12-22 実測）。
             Some((index, mut child, Err(terminal))) if map.mode == Mode::Inline => {

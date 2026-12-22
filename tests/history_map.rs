@@ -385,3 +385,19 @@ async fn 子が動いている間に止めると_execution_aborted_だけが付�
         assert_eq!(aborted["previousEventId"], 0, "{name}");
     }
 }
+
+/// 待ちの無い子が続いても、子の合間に譲る。譲らないと、全部の子が終わるまで時間切れも StopExecution も効かない。
+#[tokio::test]
+async fn 待ちの無い子が続いても_timeout_seconds_が効く() {
+    let harness = Harness::start().await;
+    for fields in [json!({}), json!({"MaxConcurrency": 1})] {
+        let mut definition = map(fields.clone(), inline(passing()));
+        definition["TimeoutSeconds"] = json!(1);
+        let name = format!("many-{}", fields.as_object().unwrap().len());
+        let machine = harness.create(&name, definition).await;
+        let arn = harness
+            .start_execution(&machine, json!(vec![1; 50_000]))
+            .await;
+        assert_eq!(harness.wait(&arn).await["status"], "TIMED_OUT", "{fields}");
+    }
+}
