@@ -19,3 +19,7 @@
 - Run Wait states with `Seconds` and `SecondsPath` ([docs/asl.md](docs/asl.md#wait)).
 - Replace Lambda function names from the definition with local ones using `SFN_LOCAL_LAMBDA_FUNCTION_MAP` ([docs/configuration.md](docs/configuration.md#lambda-function-names)).
 - Publish `linux/amd64` and `linux/arm64` images to Docker Hub as `aoyagikouhei/sfn-local` when a version tag is pushed ([README.md](README.md#quick-start)).
+- Match the real service (measured 2026-12-22): a `Choice` with no match and no `Default` fails with `States.Runtime` instead of `States.NoChoiceMatched`, and the `cause` for an unresolved `Variable` has the real text.
+- Reject unknown fields in a `Choice` state instead of ignoring them.
+- In `Parameters` and `ResultSelector`, an index past the end of an array gives `null` instead of failing.
+- Keep object keys in input order instead of sorting them. This enables `preserve_order` of `serde_json`, also in a crate that embeds sfn-local ([docs/embedding.md](docs/embedding.md)).
