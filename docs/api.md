@@ -16,7 +16,7 @@ sfn-local speaks the Step Functions `awsJson1.0` protocol: every request is a `P
 | `DeleteStateMachine` | not implemented |
 | `StartSyncExecution` | not implemented |
 | `StopExecution` | not implemented |
-| `ListExecutions` | not implemented |
+| `ListExecutions` | supported, except by `mapRunArn` |
 | `GetExecutionHistory` | not implemented |
 
 State machines and executions live in memory and are lost on restart.
@@ -49,11 +49,32 @@ The execution ARN replaces `:stateMachine:` with `:execution:` and appends the n
 Keys are omitted rather than set to `null`: `stopDate` only after the execution ends, `output` only for `SUCCEEDED`,
 `error` and `cause` only for `FAILED`. `TIMED_OUT` has neither `error` nor `cause`.
 
+### ListExecutions
+
+Returns the executions of `stateMachineArn`, the most recently started first. Each item has `executionArn`,
+`stateMachineArn`, `name`, `status`, `redriveCount` (always `0`), `startDate` and, once the execution has ended, `stopDate`.
+
+- `statusFilter`: `RUNNING`, `SUCCEEDED`, `FAILED`, `TIMED_OUT` or `ABORTED`. `PENDING_REDRIVE` and any `redriveFilter` fail with
+  `ValidationException`, as they do on the real service together with `stateMachineArn`.
+- `maxResults`: 0 to 1000. Without it, or with `0`, a page has up to 100 executions. The filter is applied before the page is cut.
+- `nextToken` is present only when there is more. Executions that start between two pages do not shift the next page. As on the real
+  service, `maxResults`, `statusFilter` and even `stateMachineArn` may change between pages.
+- `mapRunArn` always fails with `ResourceNotFound`, because sfn-local has no Map Runs. Giving both ARNs or neither fails with
+  `ValidationException`.
+- An `EXPRESS` state machine fails with `StateMachineTypeNotSupported`. A state machine ARN with a version (`...:1`) gives an empty
+  list if the state machine exists.
+
+Validation follows the order measured on the real service: the arguments (`ValidationException`), the ARN shape (`InvalidArn`), the
+state machine (`StateMachineDoesNotExist`), and `nextToken` (`InvalidToken`).
+
 ## Errors
 
 Errors are HTTP 400 with `{"__type": "<namespace>#<name>", "message": "..."}`. Service errors use the
 `com.amazonaws.swf.service.v2.model` namespace and `ValidationException` uses `com.amazon.coral.validate`, as the real
 service does. A body that is not a JSON object, or a field of the wrong type, returns `{"__type": "SerializationException"}`.
+`ListExecutions` returns the measured form for a field of the wrong type instead:
+`{"__type": "com.amazon.coral.service#SerializationException", "Message": "..."}`, with a capital `M`. For a boolean, an array or an
+object there is no `Message`, because the real text is not measured.
 
 A not-implemented operation returns `{"__type": "NotImplemented", "message": "sfn-local: <Operation> is not implemented yet"}`.
 `NotImplemented` is specific to sfn-local; it is a 4xx so that SDKs do not retry.

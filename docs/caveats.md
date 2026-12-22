@@ -4,7 +4,8 @@ Known differences from the real Step Functions.
 
 - Only the operations and ASL features listed in [api.md](api.md) and [asl.md](asl.md) exist.
 - State machines and executions are kept in memory only.
-- `STANDARD` and `EXPRESS` state machines behave the same way (as `STANDARD`).
+- `STANDARD` and `EXPRESS` state machines run the same way (as `STANDARD`), but `ListExecutions` rejects `EXPRESS` as the real
+  service does.
 - Responses omit fields sfn-local does not track: `DescribeExecution` has no `inputDetails`, `outputDetails` or
   `redriveCount`; `DescribeStateMachine` has no `loggingConfiguration` or `tracingConfiguration`.
 - The `lambda:invoke` result has no `SdkHttpMetadata` or `SdkResponseMetadata`.
@@ -32,7 +33,8 @@ Known differences from the real Step Functions.
     (the real `DescribeExecution` was not measured): `InvalidArn` says what is wrong (`Resource type not valid in this context:
     stateMachine`) and also covers another service, another region or a missing execution name; another account is an
     `AccessDeniedException`; an empty or too long ARN is a `ValidationException`;
-  - a field of the wrong type returns `com.amazon.coral.service#SerializationException` with a `Message`;
+  - a field of the wrong type returns `com.amazon.coral.service#SerializationException` with a `Message`; in sfn-local only
+    `ListExecutions` does so;
   - the messages for a `Wait` state with none or several of its four fields, or with a path that is not a reference path.
 - There is no 25,000-event limit on an execution, so a loop that never ends runs forever unless the definition has `TimeoutSeconds`.
 - Not measured on the real service, so sfn-local follows the documentation or the same protocol elsewhere:
@@ -52,3 +54,10 @@ Known differences from the real Step Functions.
   allows them), and whether the real service accepts a filter there.
 - Not measured: the request body when `Payload` of `lambda:invoke` is a string, for example from `States.JsonToString`. sfn-local
   sends it as a JSON string, with quotes.
+- `ListExecutions` with any `mapRunArn` fails with `ResourceNotFound`, the real answer for a Map Run that does not exist; the shape of
+  the ARN is not checked. The real list is eventually consistent, while sfn-local shows every change at once.
+- Not measured for `ListExecutions`: whether the real service applies `statusFilter` before or after it cuts the page to `maxResults`
+  (sfn-local filters first), the order of executions started in the same millisecond (sfn-local puts the one it accepted last first),
+  the default page size (sfn-local uses the documented 100), a state machine ARN with an alias (sfn-local returns
+  `StateMachineDoesNotExist`), and an ARN of another service, region or account (sfn-local checks only the prefix and the resource
+  type).

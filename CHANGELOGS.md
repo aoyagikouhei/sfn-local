@@ -27,3 +27,4 @@
 - Read `Error` and `Cause` of a `Fail` state from the input with `ErrorPath` and `CausePath` ([docs/asl.md](docs/asl.md#fail)).
 - Add the intrinsic function `States.JsonToString` in `Parameters`, `ResultSelector`, `ErrorPath` and `CausePath` ([docs/asl.md](docs/asl.md#statesjsontostring)).
 - When a `$$` path in `Parameters` or `ResultSelector` does not resolve, the `cause` shows the context object instead of the input, as on the real service.
+- Add `ListExecutions` with `statusFilter` and paging, newest first ([docs/api.md](docs/api.md#listexecutions)).
