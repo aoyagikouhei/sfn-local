@@ -41,3 +41,4 @@
 - Run Map states in `INLINE` mode (also when `Mode` is omitted), including the older `Iterator` and `Parameters` ([docs/asl.md](docs/asl.md#map)).
 - Add `GetExecutionHistory` with the event order and details measured on the real service, `reverseOrder`, paging and `includeExecutionData` ([docs/api.md](docs/api.md#getexecutionhistory)).
 - Start the `cause` of `States.Runtime` with `An error occurred while executing the state '<name>' (entered at the event id #<n>).`, and match the real text for an unresolved `InputPath` or `OutputPath` ([docs/asl.md](docs/asl.md#path-errors)).
+- Write the keys of `$$.Execution` in the real order (`StartTime` before `Name`).

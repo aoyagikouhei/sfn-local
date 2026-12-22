@@ -191,6 +191,38 @@ async fn 内側の_map_の_items_path_の型違いには外側でも付かない
     assert_eq!(failure, ("States.Runtime".into(), cause.into()));
 }
 
+/// `$$` のパスが無いときの `cause` には、コンテキストオブジェクトが丸ごと出る。キーの順は 2026-12-22 実測。
+/// 本物には `Execution.RedriveCount` もあり、Pass の `State` に `RetryCount` は無い（sfn-local は逆）。
+#[tokio::test]
+async fn コンテキストオブジェクトのキーは本物と同じ順に出る() {
+    let harness = Harness::start().await;
+    let state = json!({"Type": "Pass", "Parameters": {"r.$": "$$.none"}, "End": true});
+    let machine = harness.create("example", second(state)).await;
+    let arn = harness.start_execution(&machine, json!({"x": 1})).await;
+    let described = harness.wait(&arn).await;
+    let cause = described["cause"].as_str().unwrap();
+    let (_, context) = cause.split_once("in the input '").unwrap();
+    let context: Value = serde_json::from_str(context.strip_suffix('\'').unwrap()).unwrap();
+    let keys = |value: &Value| {
+        value
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&context), ["Execution", "StateMachine", "State"]);
+    assert_eq!(
+        keys(&context["Execution"]),
+        ["Id", "Input", "StartTime", "Name", "RoleArn"]
+    );
+    assert_eq!(keys(&context["StateMachine"]), ["Id", "Name"]);
+    assert_eq!(
+        keys(&context["State"]),
+        ["Name", "EnteredTime", "RetryCount"]
+    );
+}
+
 /// 利用者が書いた `States.Runtime` は、エンジンのエラーではない。
 #[tokio::test]
 async fn fail_と関数が名乗った_states_runtime_の_cause_は変えない() {

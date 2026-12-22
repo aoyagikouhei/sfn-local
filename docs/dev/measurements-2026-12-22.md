@@ -189,6 +189,8 @@ Inline の「無い」と「文字列」は、外側の Parallel の `States.ALL
   Distributed ではさらに `$$.Map.Item.Source` が `"STATE_DATA"`。
 - `Label` を書かなければ UUID になる。EXPRESS の子の `Id` は `…:express:<ステートマシン名>/<Label>:<子の名前>:<UUID>`。
 - `$$.Execution` には `RedriveCount`（`0`）もある。`$$.State.RetryCount` は Map ステートにはあり、Pass ステートには無かった。
+- `$$` を丸ごと出したときのキーの順は `Execution`（`Id`・`Input`・`StartTime`・`Name`・`RoleArn`・`RedriveCount`）、`StateMachine`（`Id`・`Name`）、
+  `State`（`Name`・`EnteredTime`・`RetryCount`）、`Map`。EXPRESS の子だけは、`StartTime` が `RoleArn` の後ろだった。
 
 ## 9. Fail の CausePath・ErrorPath
 
