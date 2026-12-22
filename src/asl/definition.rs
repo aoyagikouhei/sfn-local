@@ -361,6 +361,11 @@ mod tests {
                 r#"{"StartAt": "A", "States": {"A": {"Type": "Choice", "Choices": [{"Variable": "$.a", "IsPresent": true, "Next": "A"}], "Default": "Y"}}}"#,
                 "missing 'Next' target: Y at /States/A",
             ),
+            // Choice の知らないフィールドの検査より先に、未対応として弾く。
+            (
+                r#"{"StartAt": "A", "States": {"A": {"Type": "Choice", "Choices": [{"Variable": "$.a", "IsPresent": true, "Next": "A"}], "Assign": {}}}}"#,
+                "UNSUPPORTED_BY_SFN_LOCAL: the field 'Assign'",
+            ),
             (
                 r#"{"StartAt": "A", "States": {"A": {"Type": "Task", "Resource": "arn:aws:states:::sqs:sendMessage", "End": true}}}"#,
                 "UNSUPPORTED_BY_SFN_LOCAL: the resource",

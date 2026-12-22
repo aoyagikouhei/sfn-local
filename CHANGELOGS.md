@@ -17,3 +17,7 @@
 - Reject unsupported paths in `Parameters`, `ResultSelector`, `InputPath` and `OutputPath` with `UNSUPPORTED_BY_SFN_LOCAL:` instead of `SCHEMA_VALIDATION_FAILED:`.
 - Match the real `cause` when a path in `Parameters` or `ResultSelector` does not resolve (without its `An error occurred while executing the state ...` prefix).
 - Run Wait states with `Seconds` and `SecondsPath` ([docs/asl.md](docs/asl.md#wait)).
+- Match the real service (measured 2026-12-22): a `Choice` with no match and no `Default` fails with `States.Runtime` instead of `States.NoChoiceMatched`, and the `cause` for an unresolved `Variable` has the real text.
+- Reject unknown fields in a `Choice` state instead of ignoring them.
+- In `Parameters` and `ResultSelector`, an index past the end of an array gives `null` instead of failing.
+- Keep object keys in input order instead of sorting them. This enables `preserve_order` of `serde_json`, also in a crate that embeds sfn-local ([docs/embedding.md](docs/embedding.md)).

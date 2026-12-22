@@ -27,12 +27,13 @@ after `InputPath` and may use the context object. `OutputPath` is applied before
 | `StringEquals` | the value is that string. A value that is not a string does not match. |
 | `IsPresent` | the path resolves (`true`) or does not resolve (`false`). `null` is present; `$.failed[0]` of an empty array is not. |
 
-If nothing matches and there is no `Default`, the execution fails with `States.NoChoiceMatched`. If the `Variable` of a
-`StringEquals` does not resolve, it fails with `States.Runtime` even when there is a `Default`. The real service
-fails with `States.Runtime` in both cases; see [caveats.md](caveats.md).
+If nothing matches and there is no `Default`, the execution fails with `States.Runtime` (not `States.NoChoiceMatched`), as
+on the real service. If the `Variable` of a `StringEquals` does not resolve, it fails with `States.Runtime` even when there
+is a `Default`.
 
 Every other comparison, `And` / `Or` / `Not`, and the `...Path` comparisons are rejected when the definition is loaded.
-So are the fields a Choice state cannot have (`Next`, `End`, `Retry`, `Catch`, `Parameters`, `ResultSelector`, `ResultPath`).
+So is any field a Choice state cannot have, such as `Next`, `Retry` or `ResultPath`, or an unknown one
+(`Field 'Unknown' is not supported`).
 
 ### Wait
 
@@ -75,6 +76,13 @@ definition is loaded. So are filters in `InputPath` and `OutputPath`, which the 
 ### Path errors
 
 A path that does not resolve at runtime fails the execution with `States.Runtime`, which `Retry` and `Catch` do not match.
+
+One exception: in `Parameters` and `ResultSelector`, a path ending with an index past the end of an array (`$.a[0]` when `a`
+is `[]`) gives `null`. If `a` is not an array, it is still an error.
+
+### Key order
+
+Object keys keep the order of the input and the definition, in outputs and in what is sent to Lambda.
 
 ## Not supported yet
 
