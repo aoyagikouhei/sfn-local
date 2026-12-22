@@ -183,11 +183,14 @@ Inline の「無い」と「文字列」は、外側の Parallel の `States.ALL
 | `$$.Map` | 無い | 無い |
 
 - 子のステートで `$$.Map.Item.Index` を参照すると `States.Runtime`（文言は could not be found で、`<入力>` にはコンテキストオブジェクトの
-  JSON が入る）。Distributed ではその子が失敗し、親は 6 の失敗になる。Inline では実行ごと `States.Runtime` で失敗する。
+  JSON が入る）。Distributed ではその子が失敗し、親は 6 の失敗になる。Inline では実行ごと `States.Runtime` で失敗し、
+  `<前置き>` の名前と番号は子のステートのもの（要素 2 つで `'A'`、`#6`。`x-inline-index`）。
 - `ItemSelector` の中は、どちらの形でも親の実行と Map ステートを指し、`$$.Map.Item.Index`（0 から）と `$$.Map.Item.Value` がある。
   Distributed ではさらに `$$.Map.Item.Source` が `"STATE_DATA"`。
 - `Label` を書かなければ UUID になる。EXPRESS の子の `Id` は `…:express:<ステートマシン名>/<Label>:<子の名前>:<UUID>`。
 - `$$.Execution` には `RedriveCount`（`0`）もある。`$$.State.RetryCount` は Map ステートにはあり、Pass ステートには無かった。
+- `$$` を丸ごと出したときのキーの順は `Execution`（`Id`・`Input`・`StartTime`・`Name`・`RoleArn`・`RedriveCount`）、`StateMachine`（`Id`・`Name`）、
+  `State`（`Name`・`EnteredTime`・`RetryCount`）、`Map`。EXPRESS の子だけは、`StartTime` が `RoleArn` の後ろだった。
 
 ## 9. Fail の CausePath・ErrorPath
 

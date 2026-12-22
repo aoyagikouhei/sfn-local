@@ -4,7 +4,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{Harness, elapsed};
+use common::{Harness, elapsed, located};
 use serde_json::{Value, json};
 
 fn wait_state(fields: Value) -> Value {
@@ -107,7 +107,7 @@ async fn 秒数として読めなければ_states_runtime_で失敗する() {
         let described = harness.wait(&execution).await;
         assert_eq!(described["status"], "FAILED");
         assert_eq!(described["error"], "States.Runtime");
-        assert_eq!(described["cause"], cause);
+        assert_eq!(described["cause"], located("A", 2, cause));
     }
 }
 

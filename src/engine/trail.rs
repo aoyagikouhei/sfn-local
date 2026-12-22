@@ -35,18 +35,15 @@ impl<'a> Trail<'a> {
         }
     }
 
-    /// イベントを足し、その `id` を返す。
-    pub(super) fn record(&mut self, body: Body) -> u64 {
-        self.record_at(now_millis(), body)
+    pub(super) fn record(&mut self, body: Body) {
+        self.record_at(now_millis(), body);
     }
 
-    pub(super) fn record_at(&mut self, at_ms: i64, body: Body) -> u64 {
-        // 実行がもう終わっていれば足されず、現在地も変わらない。
-        if let Some((store, arn)) = self.target
-            && let Some(id) = store.record(arn, at_ms, self.last, body)
-        {
-            self.last = id;
-        }
-        self.last
+    /// イベントを足し、その `id` を返す。書き先が無いか、実行がもう終わっていれば、足さずに `None` を返し、現在地も変わらない。
+    pub(super) fn record_at(&mut self, at_ms: i64, body: Body) -> Option<u64> {
+        let (store, arn) = self.target?;
+        let id = store.record(arn, at_ms, self.last, body)?;
+        self.last = id;
+        Some(id)
     }
 }

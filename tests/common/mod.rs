@@ -220,6 +220,13 @@ impl Harness {
     }
 }
 
+/// エンジンが作った `States.Runtime` の `cause`。`id` はそのステートの `…StateEntered` の番号で、最初のステートなら 2（2026-12-22 実測）。
+pub fn located(state: &str, id: u64, cause: &str) -> String {
+    format!(
+        "An error occurred while executing the state '{state}' (entered at the event id #{id}). {cause}"
+    )
+}
+
 /// イベントの並びを、実測の記録と同じ `id←previousEventId 種類` の形にする。
 pub fn chain(events: &[Value]) -> Vec<String> {
     events

@@ -5,22 +5,24 @@ use serde_json::Value;
 use crate::asl::path::Path;
 use crate::asl::wait::Wait;
 
-use super::{Failure, Run};
+use super::{Run, RuntimeError};
 
 /// Wait ステートが待つのはここだけ。
-pub(super) async fn run_wait(run: &Run<'_>, wait: &Wait, input: &Value) -> Result<(), Failure> {
+pub(super) async fn run_wait(
+    run: &Run<'_>,
+    wait: &Wait,
+    input: &Value,
+) -> Result<(), RuntimeError> {
     let seconds = match wait {
         Wait::Seconds(seconds) => *seconds,
-        Wait::SecondsPath { path, text } => {
-            seconds_at(path, text, input).map_err(Failure::runtime)?
-        }
+        Wait::SecondsPath { path, text } => seconds_at(path, text, input).map_err(RuntimeError)?,
     };
     run.sleep(seconds as f64).await;
     Ok(())
 }
 
 /// `SecondsPath` の先の秒数。i64 の整数か、そう読める文字列だけを通す（`1.0` は通らない）。上限は無い。
-/// 2026-12-22 実測。本物の Cause はこの前にステート名とイベント ID の前置きが付く（sfn-local は付けない）。
+/// 2026-12-22 実測。
 fn seconds_at(path: &Path, text: &str, input: &Value) -> Result<u64, String> {
     // `$$` のパスは読み込みで弾いてある。
     let value = path.find(input, &Value::Null).ok_or_else(|| {

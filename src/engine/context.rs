@@ -59,14 +59,15 @@ impl<'a> Context<'a> {
         self.state_machine.arn.split(':').nth(3).unwrap_or_default()
     }
 
+    /// キーの順は本物に合わせる（2026-12-22 実測）。`$$` を丸ごと書いた出力と、`$$` のパスが無いときの `cause` に出る。
     pub(super) fn object(&self, state_name: &str, entered_ms: i64, retry_count: u64) -> Value {
         json!({
             "Execution": {
                 "Id": self.arn,
                 "Input": self.input,
+                "StartTime": iso8601(self.start_ms),
                 "Name": self.name,
                 "RoleArn": self.state_machine.role_arn,
-                "StartTime": iso8601(self.start_ms),
             },
             "StateMachine": {
                 "Id": self.state_machine_id,

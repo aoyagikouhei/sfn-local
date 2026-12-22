@@ -15,7 +15,7 @@
 - Let `TimeoutSeconds` stop loops that never wait, and reject JSONPath functions such as `$.a.length()` when loading.
 - Select array elements with a JSONPath filter (`$.results[?(@.status=='failed')]`) in `Parameters` and `ResultSelector` ([docs/asl.md](docs/asl.md#filters)).
 - Reject unsupported paths in `Parameters`, `ResultSelector`, `InputPath` and `OutputPath` with `UNSUPPORTED_BY_SFN_LOCAL:` instead of `SCHEMA_VALIDATION_FAILED:`.
-- Match the real `cause` when a path in `Parameters` or `ResultSelector` does not resolve (without its `An error occurred while executing the state ...` prefix).
+- Match the real `cause` when a path in `Parameters` or `ResultSelector` does not resolve.
 - Run Wait states with `Seconds` and `SecondsPath` ([docs/asl.md](docs/asl.md#wait)).
 - Replace Lambda function names from the definition with local ones using `SFN_LOCAL_LAMBDA_FUNCTION_MAP` ([docs/configuration.md](docs/configuration.md#lambda-function-names)).
 - Publish `linux/amd64` and `linux/arm64` images to Docker Hub as `aoyagikouhei/sfn-local` when a version tag is pushed ([README.md](README.md#quick-start)).
@@ -40,3 +40,5 @@
 - Fix `Server::stop` never returning, and executions running on after dropping the `Server`, while a client keeps an unfinished request open; such connections are closed after 1 second ([docs/embedding.md](docs/embedding.md#server)).
 - Run Map states in `INLINE` mode (also when `Mode` is omitted), including the older `Iterator` and `Parameters` ([docs/asl.md](docs/asl.md#map)).
 - Add `GetExecutionHistory` with the event order and details measured on the real service, `reverseOrder`, paging and `includeExecutionData` ([docs/api.md](docs/api.md#getexecutionhistory)).
+- Start the `cause` of `States.Runtime` with `An error occurred while executing the state '<name>' (entered at the event id #<n>).`, and match the real text for an unresolved `InputPath` or `OutputPath` ([docs/asl.md](docs/asl.md#path-errors)).
+- Write the keys of `$$.Execution` in the real order (`StartTime` before `Name`).

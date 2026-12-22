@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{FakeLambda, Harness, LambdaReply};
+use common::{FakeLambda, Harness, LambdaReply, located};
 use serde_json::{Value, json};
 
 const FAILED: &str = "$.results[?(@.status=='failed')]";
@@ -133,7 +133,11 @@ async fn 型の違う値は数値だけがエラーになる() {
         assert_eq!(described["error"], "States.Runtime", "{described}");
         assert_eq!(
             described["cause"],
-            "Invalid comparison between different data types: $.results[?(@.status=='failed')]"
+            located(
+                "S",
+                2,
+                "Invalid comparison between different data types: $.results[?(@.status=='failed')]"
+            )
         );
     }
 }
@@ -150,14 +154,18 @@ async fn 手前のパスが_null_か文字列で切れると失敗する() {
         assert_eq!(described["error"], "States.Runtime", "{described}");
         assert_eq!(
             described["cause"],
-            format!(
-                "The JSONPath '{path}' specified for the field 'found.$' could not be found in the input '{input}'"
+            located(
+                "S",
+                2,
+                &format!(
+                    "The JSONPath '{path}' specified for the field 'found.$' could not be found in the input '{input}'"
+                )
             )
         );
     }
 }
 
-/// 2026-12-22 実測の入力と結果（`cause` の頭の「An error occurred while …」は sfn-local では付けない）。
+/// 2026-12-22 実測の入力と結果。
 #[tokio::test]
 async fn フィルタを掛ける値が配列でないとき() {
     let harness = Harness::start().await;
@@ -211,7 +219,7 @@ async fn フィルタを掛ける値が配列でないとき() {
             .await;
         assert_eq!(described["status"], "FAILED", "{described}");
         assert_eq!(described["error"], "States.Runtime", "{described}");
-        assert_eq!(described["cause"], cause);
+        assert_eq!(described["cause"], located("S", 2, cause));
     }
 }
 

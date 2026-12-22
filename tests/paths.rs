@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{FakeLambda, Harness};
+use common::{FakeLambda, Harness, located};
 use serde_json::{Value, json};
 
 fn single(state: Value) -> String {
@@ -42,12 +42,16 @@ async fn parameters_の添字は空の配列なら_null_配列でなければ_st
     assert_eq!(described["status"], "SUCCEEDED", "{described}");
     assert_eq!(described["output"], r#"{"r":null}"#);
 
-    // 2026-12-22 実測。本物の cause はこの前に前置きが付き、入力の空白も残る（sfn-local は付けない）。
+    // 2026-12-22 実測。本物の cause には入力の空白も残る（sfn-local は空白の無い形で書く）。
     let described = run(&harness, "number", &definition, r#"{"a": 1}"#).await;
     assert_eq!(described["error"], "States.Runtime", "{described}");
     assert_eq!(
         described["cause"],
-        r#"The JSONPath '$.a[0]' specified for the field 'r.$' could not be found in the input '{"a":1}'"#
+        located(
+            "S",
+            2,
+            r#"The JSONPath '$.a[0]' specified for the field 'r.$' could not be found in the input '{"a":1}'"#
+        )
     );
 }
 

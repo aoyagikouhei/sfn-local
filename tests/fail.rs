@@ -1,9 +1,9 @@
 //! Fail の `ErrorPath`・`CausePath` と、組み込み関数 `States.JsonToString`。
-//! 本物の `cause` は、`States.Runtime` のとき前置き（`An error occurred while …`）が付き、入力の空白も残る（sfn-local は付けない）。
+//! 本物の `cause` には入力の空白も残る（sfn-local は空白の無い形で書く）。
 
 mod common;
 
-use common::Harness;
+use common::{Harness, located};
 use serde_json::{Value, json};
 
 fn single(state: Value) -> Value {
@@ -23,6 +23,11 @@ async fn fail(harness: &Harness, name: &str, state: Value, input: Value) -> [Opt
 
 fn pair(error: &str, cause: &str) -> [Option<String>; 2] {
     [Some(error.to_string()), Some(cause.to_string())]
+}
+
+/// 最初のステート `S` が `States.Runtime` で失敗したとき。
+fn runtime(cause: &str) -> [Option<String>; 2] {
+    pair("States.Runtime", &located("S", 2, cause))
 }
 
 /// 2026-12-22 実測。
@@ -50,7 +55,7 @@ async fn error_path_と_cause_path_は入力の文字列を使い_文字列で�
 
         let name = format!("{field}-missing");
         let described = fail(&harness, &name, state.clone(), json!({"x": 1})).await;
-        assert_eq!(described, pair("States.Runtime", &missing(field)));
+        assert_eq!(described, runtime(&missing(field)));
 
         for (i, value) in [
             json!(null),
@@ -64,10 +69,7 @@ async fn error_path_と_cause_path_は入力の文字列を使い_文字列で�
         {
             let name = format!("{field}-{i}");
             let described = fail(&harness, &name, state.clone(), json!({"v": value})).await;
-            assert_eq!(
-                described,
-                pair("States.Runtime", &not_string(field, &value))
-            );
+            assert_eq!(described, runtime(&not_string(field, &value)));
         }
     }
 }
@@ -93,10 +95,7 @@ async fn 両方がおかしければ_error_path_の方の文言になる() {
     let state = json!({"Type": "Fail", "ErrorPath": "$.e", "CausePath": "$.c"});
     assert_eq!(
         fail(&harness, "example", state, json!({"e": 1, "c": 2})).await,
-        pair(
-            "States.Runtime",
-            "The value referenced by ErrorPath must be a string, but the value was: 1"
-        )
+        runtime("The value referenced by ErrorPath must be a string, but the value was: 1")
     );
 }
 
@@ -135,8 +134,7 @@ async fn cause_path_に_json_to_string_を書ける() {
     );
     assert_eq!(
         fail(&harness, "missing", state, json!({"x": 1})).await,
-        pair(
-            "States.Runtime",
+        runtime(
             r#"The function 'States.JsonToString($.failed)' had the following error: The JsonPath argument for the field '$.failed' could not be found in the input '{"x":1}'"#
         )
     );
@@ -161,7 +159,11 @@ async fn parameters_にも_json_to_string_を書ける() {
     assert_eq!(described["error"], "States.Runtime");
     assert_eq!(
         described["cause"],
-        r#"The function 'States.JsonToString($.v)' had the following error: The JsonPath argument for the field '$.v' could not be found in the input '{"x":1}'"#
+        located(
+            "S",
+            2,
+            r#"The function 'States.JsonToString($.v)' had the following error: The JsonPath argument for the field '$.v' could not be found in the input '{"x":1}'"#
+        )
     );
 }
 
