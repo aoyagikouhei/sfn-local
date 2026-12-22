@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::io;
 
 use sfn_local::Server;
 use sfn_local::config::Config;
@@ -12,6 +13,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         eprintln!("{reason}");
         std::process::exit(1);
     };
+    // 起動より先に受け始める。起動の途中で届いたシグナルも取りこぼさない。
+    let stop_signal =
+        stop_signal().unwrap_or_else(|e| exit(format!("シグナルを受けられません: {e}")));
     let config = Config::from_env().unwrap_or_else(|reason| exit(reason));
     let settings = format!(
         "region: {}, account: {}, lambda endpoint: {}",
@@ -28,7 +32,39 @@ async fn main() -> Result<(), Box<dyn Error>> {
         println!("state machine loaded: {arn}");
     }
 
-    server.wait().await?;
+    // シグナルが来たら `wait` の future ごと `Server` を捨てて待ち受けを閉じ、走っている実行はランタイムと一緒に
+    // 終わらせる。`Server::stop` は接続が閉じるのを待つので、リクエストを送りきらないクライアントがいると終われない。
+    tokio::select! {
+        result = server.wait() => result?,
+        () = stop_signal => {}
+    }
 
     Ok(())
+}
+
+/// SIGTERM（`docker stop`）か SIGINT（Ctrl-C）が届くと終わる future。
+///
+/// コンテナでは sfn-local が PID 1 になり、ハンドラの無いシグナルは無視される。
+#[cfg(unix)]
+fn stop_signal() -> io::Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    })
+}
+
+#[cfg(not(unix))]
+fn stop_signal() -> io::Result<impl Future<Output = ()>> {
+    Ok(async {
+        // 受けられないときは、OS の既定の動き（終了）に任せる。
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    })
 }

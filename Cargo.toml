@@ -14,7 +14,7 @@ reqwest = { version = "0.13.5", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 # preserve_order: object のキーを、本物と同じく入力の順のまま出す（2026-12-22 実測）。
 serde_json = { version = "1.0.151", features = ["preserve_order"] }
-tokio = { version = "1.53.1", default-features = false, features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+tokio = { version = "1.53.1", default-features = false, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 uuid = { version = "1.26.1", features = ["v4"] }
 
 [dev-dependencies]
