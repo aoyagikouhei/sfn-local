@@ -43,6 +43,7 @@ pub struct HarnessBuilder {
     lambda_endpoint: Option<String>,
     lambda_function_map: BTreeMap<String, String>,
     state_machines_dir: Option<PathBuf>,
+    wait_time_scale: Option<f64>,
 }
 
 impl HarnessBuilder {
@@ -67,6 +68,11 @@ impl HarnessBuilder {
         self
     }
 
+    pub fn wait_time_scale(mut self, scale: f64) -> Self {
+        self.wait_time_scale = Some(scale);
+        self
+    }
+
     pub async fn start(self) -> Harness {
         let mut config = Config::default();
         config.bind_address = "127.0.0.1:0".into();
@@ -75,6 +81,9 @@ impl HarnessBuilder {
         config.state_machines_dir = self.state_machines_dir;
         config.lambda_endpoint = self.lambda_endpoint;
         config.lambda_function_map = self.lambda_function_map;
+        if let Some(scale) = self.wait_time_scale {
+            config.wait_time_scale = scale;
+        }
 
         Harness {
             server: Server::start(config).await.expect("起動できる"),

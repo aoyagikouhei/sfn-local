@@ -121,6 +121,7 @@ pub(crate) fn start_execution(app: &App, body: &[u8]) -> Response {
                 app.lambda.clone(),
                 state_machine,
                 execution,
+                app.config.wait_time_scale,
             );
             ok(&response)
         }

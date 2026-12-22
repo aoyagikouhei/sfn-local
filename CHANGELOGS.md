@@ -30,3 +30,5 @@
 - Match the real filter: only a number gives the type error (`null`, a boolean, an object or an array just does not match), and a path before the filter that breaks at a `null` or a string fails instead of giving `[]` ([docs/asl.md](docs/asl.md#filters)).
 - Run Map states in `DISTRIBUTED` mode with `STANDARD` children, including `ItemSelector`, `MaxConcurrency`, `Retry` and `Catch` ([docs/asl.md](docs/asl.md#map)).
 - Reject a definition that uses the same state name twice, including inside `ItemProcessor`.
+- Shorten (or lengthen) `Wait` and `Retry` delays with `SFN_LOCAL_WAIT_TIME_SCALE`; `TimeoutSeconds` is not scaled ([docs/configuration.md](docs/configuration.md#wait-time-scale)).
+- Fix an execution staying `RUNNING` forever, ignoring `TimeoutSeconds`, when the `BackoffRate` of a `Retry` grew the delay beyond what sfn-local could represent.

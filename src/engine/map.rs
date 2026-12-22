@@ -41,7 +41,7 @@ pub(super) async fn run_map(
                 return Ok(Outcome::Done(output));
             }
             Err(failure) => {
-                if !retries.wait(&failure).await {
+                if !retries.wait(run, &failure).await {
                     break failure;
                 }
             }
@@ -124,6 +124,7 @@ fn child<'a>(
         let run = Run {
             lambda: run.lambda,
             context: run.context.child(label, input.clone()),
+            wait_time_scale: run.wait_time_scale,
         };
         (index, walk(&run, processor, input).await)
     })

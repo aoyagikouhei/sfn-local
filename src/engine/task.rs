@@ -48,7 +48,7 @@ pub(super) async fn run_task(
             Err(failure) => failure,
         };
 
-        if !retries.wait(&failure).await {
+        if !retries.wait(run, &failure).await {
             break failure;
         }
     };
