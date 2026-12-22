@@ -9,6 +9,9 @@ use super::choice::{Choice, parse_choice};
 use super::path::{Path, validate_template};
 use super::task::{Task, parse_task};
 
+const SCHEMA: &str = "SCHEMA_VALIDATION_FAILED";
+const UNSUPPORTED: &str = "UNSUPPORTED_BY_SFN_LOCAL";
+
 #[derive(Debug, Clone)]
 pub struct Definition {
     pub start_at: String,
@@ -188,9 +191,15 @@ pub(super) fn path(
     match raw.get(field) {
         None => Ok(Some(Path::parse("$").expect("$ は読める"))),
         Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) => Path::parse(text)
-            .map(Some)
-            .map_err(|e| schema(&e, &format!("{pointer}/{field}"))),
+        Some(Value::String(text)) => Path::parse(text).map(Some).map_err(|e| {
+            // 参照パスが要る ResultPath では、フィルタなどは未対応ではなく定義の誤り（ASL の仕様）。
+            let prefix = if field == "ResultPath" {
+                SCHEMA
+            } else {
+                prefix(&e)
+            };
+            format!("{prefix}: {e} at {pointer}/{field}")
+        }),
         Some(_) => Err(schema(
             &format!("'{field}' must be a string or null"),
             pointer,
@@ -219,14 +228,18 @@ pub(super) fn template(
     let Some(value) = raw.get(field) else {
         return Ok(None);
     };
-    validate_template(value, &format!("{pointer}/{field}")).map_err(|e| {
-        if e.starts_with("intrinsic") {
-            format!("UNSUPPORTED_BY_SFN_LOCAL: {e}")
-        } else {
-            format!("SCHEMA_VALIDATION_FAILED: {e}")
-        }
-    })?;
+    validate_template(value, &format!("{pointer}/{field}"))
+        .map_err(|e| format!("{}: {e}", prefix(&e)))?;
     Ok(Some(value.clone()))
+}
+
+/// 本物では有効だが sfn-local が未対応の書き方と、壊れた書き方を分ける。
+fn prefix(error: &str) -> &'static str {
+    if error.starts_with("intrinsic") || error.starts_with("unsupported") {
+        UNSUPPORTED
+    } else {
+        SCHEMA
+    }
 }
 
 pub(super) fn required_str(
@@ -268,13 +281,13 @@ pub(super) fn optional_u64(
 
 pub(super) fn schema(message: &str, pointer: &str) -> String {
     let at = if pointer.is_empty() { "/" } else { pointer };
-    format!("SCHEMA_VALIDATION_FAILED: {message} at {at}")
+    format!("{SCHEMA}: {message} at {at}")
 }
 
 /// 本物は受け付けるが sfn-local がまだ実行できないもの。本物には無い前置き。
 pub(super) fn unsupported(what: &str, pointer: &str) -> String {
     let at = if pointer.is_empty() { "/" } else { pointer };
-    format!("UNSUPPORTED_BY_SFN_LOCAL: {what} is not supported by sfn-local yet at {at}")
+    format!("{UNSUPPORTED}: {what} is not supported by sfn-local yet at {at}")
 }
 
 #[cfg(test)]
