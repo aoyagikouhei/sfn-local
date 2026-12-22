@@ -18,6 +18,31 @@ State machines loaded from the directory are `STANDARD` with the role `arn:aws:i
 If any file cannot be loaded (invalid or unsupported definition, name that is not a valid state machine name), sfn-local
 prints the reason and exits with status 1.
 
+## Health check
+
+`sfn-local healthcheck` sends one `ListStateMachines` request to the sfn-local running on the same host or in the same container.
+It exits with status 0 if the response is 200. Otherwise it prints the reason to stderr and exits with status 1.
+
+The Docker image runs it as its `HEALTHCHECK`, so `condition: service_healthy` works without a `healthcheck` of your own:
+
+```yaml
+services:
+  app:
+    depends_on:
+      sfn:
+        condition: service_healthy
+```
+
+- The address comes from `SFN_LOCAL_BIND`, the only variable it reads. `0.0.0.0` and `[::]` are replaced with `127.0.0.1`.
+  It cannot find the port if `SFN_LOCAL_BIND` has port 0.
+- It gives up after 3 seconds without a response.
+- State machines in `SFN_LOCAL_STATE_MACHINES_DIR` are already loaded when it succeeds. The Lambda endpoint is not checked.
+- The image is checked every second for the first 30 seconds until it is healthy, then every 5 seconds. Docker Engine before 25 has no
+  separate interval for the start, so there the first check runs after 5 seconds.
+- Building the image from source needs Docker Engine 25 or later (Dockerfile syntax 1.6, for `HEALTHCHECK --start-interval`).
+
+`healthcheck` is the only argument sfn-local takes. Any other argument stops it with status 1.
+
 ## Lambda function names
 
 Definitions usually contain the deployed function name or ARN, while a local runtime registers another name
