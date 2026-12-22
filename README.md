@@ -3,7 +3,7 @@
 A local stand-in for the AWS Step Functions API (`awsJson1.0`). It runs your ASL state machines in memory and
 invokes Lambda functions through any Lambda Invoke API compatible endpoint (for example `cargo lambda watch` or LocalStack).
 
-> **Status: early.** Standard workflows with Task (Lambda), Choice, Wait, Pass, Succeed and Fail states run end to end.
+> **Status: early.** Standard workflows with Task (Lambda), Choice, Wait, Map, Pass, Succeed and Fail states run end to end.
 > See [docs/asl.md](docs/asl.md) for the supported subset and [docs/caveats.md](docs/caveats.md) for known differences.
 
 ## Quick start

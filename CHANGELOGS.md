@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-23
+
 - Add the server skeleton: `POST /` dispatch by `X-Amz-Target` ([docs/api.md](docs/api.md)).
 - Add `CreateStateMachine`, `DescribeStateMachine`, `ListStateMachines`, `StartExecution` and `DescribeExecution` ([docs/api.md](docs/api.md)).
 - Run ASL definitions with Task (Lambda), Pass, Succeed and Fail states, paths, Retry, Catch and timeouts ([docs/asl.md](docs/asl.md)).
@@ -42,3 +44,6 @@
 - Add `GetExecutionHistory` with the event order and details measured on the real service, `reverseOrder`, paging and `includeExecutionData` ([docs/api.md](docs/api.md#getexecutionhistory)).
 - Start the `cause` of `States.Runtime` with `An error occurred while executing the state '<name>' (entered at the event id #<n>).`, and match the real text for an unresolved `InputPath` or `OutputPath` ([docs/asl.md](docs/asl.md#path-errors)).
 - Write the keys of `$$.Execution` in the real order (`StartTime` before `Name`).
+
+[Unreleased]: https://github.com/aoyagikouhei/sfn-local/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/aoyagikouhei/sfn-local/releases/tag/v0.1.0
