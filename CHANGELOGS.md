@@ -10,3 +10,5 @@
 - Run Choice states with `StringEquals`, `IsPresent` and `Default` ([docs/asl.md](docs/asl.md#choice)).
 - Resolve the context object (`$$`) in `InputPath` and `OutputPath` of every state instead of failing with `States.Runtime`.
 - Let `TimeoutSeconds` stop loops that never wait, and reject JSONPath functions such as `$.a.length()` when loading.
+- Select array elements with a JSONPath filter (`$.results[?(@.status=='failed')]`) in `Parameters` and `ResultSelector` ([docs/asl.md](docs/asl.md#filters)).
+- Reject unsupported paths in `Parameters` and `ResultSelector` with `UNSUPPORTED_BY_SFN_LOCAL:` instead of `SCHEMA_VALIDATION_FAILED:`.

@@ -12,6 +12,7 @@ failing halfway through an execution.
 | Paths | `InputPath`, `OutputPath`, `ResultPath`, including `null` |
 | Templates | `Parameters`, `ResultSelector` with `.$` fields |
 | JSONPath | reference paths only: `$`, `$.a.b`, `$['a b']`, `$.a[0]`, and the context object `$$` |
+| JSONPath filter | `$.results[?(@.status=='failed')]`, only in `Parameters` and `ResultSelector`. See [Filters](#filters). |
 | Context object | `$$.Execution.{Id,Input,Name,RoleArn,StartTime}`, `$$.StateMachine.{Id,Name}`, `$$.State.{Name,EnteredTime,RetryCount}` |
 | Errors | `Retry` (`IntervalSeconds`, `MaxAttempts`, `BackoffRate`, `MaxDelaySeconds`), `Catch` (`ResultPath`), `States.ALL`, `States.TaskFailed` |
 | Timeouts | top-level `TimeoutSeconds` (the execution becomes `TIMED_OUT`), Task `TimeoutSeconds` (`States.Timeout`) |
@@ -33,6 +34,22 @@ measured on the real service yet.
 Every other comparison, `And` / `Or` / `Not`, and the `...Path` comparisons are rejected when the definition is loaded.
 So are the fields a Choice state cannot have (`Next`, `End`, `Retry`, `Catch`, `Parameters`, `ResultSelector`, `ResultPath`).
 
+### Filters
+
+A template field can select array elements with `[?(@.field=='value')]` at the end of a path, for example
+`"failed.$": "$.results[?(@.status=='failed')]"`. The result is an array of the matching elements in their original order.
+
+- The left side is a field name after `@`, which may be nested (`@.Payload.status`, `@['a b']`). The right side is a string
+  in single quotes without `\`. Spaces are allowed around `==` and just inside the parentheses.
+- An element that does not have the field, or whose value is not a string, does not match.
+- If nothing matches the result is `[]`, and a single match is still an array.
+- If the path before the filter does not resolve, or its value is not an array, the execution fails with `States.Runtime`.
+
+The last two, and never matching a non-string value (the number `1` and `'1'`), have not been measured on the real service yet.
+
+Every other filter (other operators, `&&` / `||`, numbers, wildcards, `..`, a path after the filter) is rejected when the
+definition is loaded. Filters are also rejected in `InputPath`, `OutputPath`, `ResultPath` and `Variable`, which take reference paths.
+
 ### Path errors
 
 A path that does not resolve at runtime fails the execution with `States.Runtime`, which `Retry` and `Catch` do not match.
@@ -40,7 +57,7 @@ A path that does not resolve at runtime fails the execution with `States.Runtime
 ## Not supported yet
 
 `Wait`, `Parallel` and `Map` states; `Choice` comparisons other than `StringEquals` and `IsPresent`; intrinsic functions (`States.Format` and friends); JSONata;
-`Assign`; `ErrorPath` / `CausePath` in `Fail`; JSONPath wildcards, filters, functions (`length()`) and `..`; `HeartbeatSeconds` is ignored;
+`Assign`; `ErrorPath` / `CausePath` in `Fail`; JSONPath wildcards, functions (`length()`), `..` and filters other than [the one above](#filters); `HeartbeatSeconds` is ignored;
 `JitterStrategy` is ignored.
 
 ## Task resources and Lambda

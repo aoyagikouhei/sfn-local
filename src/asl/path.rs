@@ -1,7 +1,10 @@
 //! JSONPath の部分集合。対応するのは参照パス（`$`、`$.a.b`、`$['a']`、`$.a[0]`）と、
-//! コンテキストオブジェクトの `$$...` だけ。ワイルドカード・フィルタ・`..`・組み込み関数は定義の読み込みで弾く。
+//! コンテキストオブジェクトの `$$...` だけ。テンプレートの中では、ほかにフィルタ（`filter`）も使える。
+//! ワイルドカード・`..`・組み込み関数は定義の読み込みで弾く。
 
 use serde_json::{Map, Value};
+
+use super::filter::Filter;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Segment {
@@ -18,6 +21,14 @@ pub struct Path {
 
 impl Path {
     pub fn parse(text: &str) -> Result<Self, String> {
+        match Self::parse_prefix(text)? {
+            (path, "") => Ok(path),
+            _ => Err(unsupported_path(text)),
+        }
+    }
+
+    /// 参照パスとして読める所まで読み、フィルタ（`[?`）から後ろを残りとして返す。
+    fn parse_prefix(text: &str) -> Result<(Self, &str), String> {
         let (context, mut rest) = if let Some(rest) = text.strip_prefix("$$") {
             (true, rest)
         } else if let Some(rest) = text.strip_prefix('$') {
@@ -27,7 +38,7 @@ impl Path {
         };
 
         let mut segments = Vec::new();
-        while !rest.is_empty() {
+        while !rest.is_empty() && !rest.starts_with("[?") {
             if let Some(after) = rest.strip_prefix("['") {
                 let end = after
                     .find("']")
@@ -38,19 +49,18 @@ impl Path {
                 let end = after
                     .find(']')
                     .ok_or_else(|| format!("unterminated bracket in path: {text}"))?;
-                let index = after[..end]
-                    .parse()
-                    .map_err(|_| format!("unsupported path (sfn-local supports only field names and array indexes): {text}"))?;
+                let index = after[..end].parse().map_err(|_| unsupported_path(text))?;
                 segments.push(Segment::Index(index));
                 rest = &after[end + 1..];
             } else if let Some(after) = rest.strip_prefix('.') {
+                if after.is_empty() {
+                    return Err(format!("invalid path: {text}"));
+                }
                 let end = after.find(['.', '[']).unwrap_or(after.len());
                 let field = &after[..end];
                 // `(` は `$.a.length()` のような関数。フィールド名として読むと、黙って「無い」になる。
                 if field.is_empty() || field == "*" || field.contains('(') {
-                    return Err(format!(
-                        "unsupported path (sfn-local supports only field names and array indexes): {text}"
-                    ));
+                    return Err(unsupported_path(text));
                 }
                 segments.push(Segment::Field(field.to_string()));
                 rest = &after[end..];
@@ -59,11 +69,12 @@ impl Path {
             }
         }
 
-        Ok(Self {
+        let path = Self {
             text: text.to_string(),
             context,
             segments,
-        })
+        };
+        Ok((path, rest))
     }
 
     pub fn is_context(&self) -> bool {
@@ -90,9 +101,21 @@ impl Path {
 
     /// `find` と同じ値を取り出す。無ければ実行時エラーの文言。
     pub fn select(&self, input: &Value, context: &Value) -> Result<Value, String> {
+        self.lookup(input, context).cloned()
+    }
+
+    pub(super) fn lookup<'a>(
+        &self,
+        input: &'a Value,
+        context: &'a Value,
+    ) -> Result<&'a Value, String> {
         self.find(input, context)
-            .cloned()
-            .ok_or_else(|| format!("Invalid path '{}': No results", self.text))
+            .ok_or_else(|| self.error("No results"))
+    }
+
+    /// 実行時エラーの文言。
+    pub(super) fn error(&self, reason: &str) -> String {
+        format!("Invalid path '{}': {reason}", self.text)
     }
 
     /// ResultPath の書き込み。途中のフィールドが無ければ object を作る。
@@ -133,6 +156,37 @@ fn assign(root: Value, fields: &[&str], value: Value) -> Option<Value> {
     Some(Value::Object(map))
 }
 
+fn unsupported_path(text: &str) -> String {
+    format!("unsupported path (sfn-local supports only field names and array indexes): {text}")
+}
+
+/// テンプレートの `.$` で終わるキーに書ける値。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum TemplateValue {
+    Path(Path),
+    Filter(Filter),
+}
+
+impl TemplateValue {
+    /// エラーが `unsupported` か `intrinsic` で始まるものは、`definition::template` が未対応として扱う。
+    pub(super) fn parse(text: &str) -> Result<Self, String> {
+        if text.starts_with("States.") {
+            return Err("intrinsic functions are not supported by sfn-local yet".into());
+        }
+        match Path::parse_prefix(text)? {
+            (path, "") => Ok(Self::Path(path)),
+            (base, filter) => Filter::parse(base, filter, text).map(Self::Filter),
+        }
+    }
+
+    pub(super) fn evaluate(&self, input: &Value, context: &Value) -> Result<Value, String> {
+        match self {
+            Self::Path(path) => path.select(input, context),
+            Self::Filter(filter) => filter.select(input, context),
+        }
+    }
+}
+
 /// Parameters・ResultSelector の中の `.$` で終わるキーを検証する。`pointer` はエラーの位置。
 pub fn validate_template(template: &Value, pointer: &str) -> Result<(), String> {
     match template {
@@ -145,12 +199,7 @@ pub fn validate_template(template: &Value, pointer: &str) -> Result<(), String> 
                             "the value of a field ending with '.$' must be a string at {here}"
                         ));
                     };
-                    if text.starts_with("States.") {
-                        return Err(format!(
-                            "intrinsic functions are not supported by sfn-local yet at {here}"
-                        ));
-                    }
-                    Path::parse(text).map_err(|e| format!("{e} at {here}"))?;
+                    TemplateValue::parse(text).map_err(|e| format!("{e} at {here}"))?;
                 } else {
                     validate_template(value, &here)?;
                 }
@@ -165,7 +214,7 @@ pub fn validate_template(template: &Value, pointer: &str) -> Result<(), String> 
     }
 }
 
-/// Parameters・ResultSelector を評価する。`.$` で終わるキーはパスの値に置き換え、キーから `.$` を落とす。
+/// Parameters・ResultSelector を評価する。`.$` で終わるキーは式の値に置き換え、キーから `.$` を落とす。
 pub fn render_template(template: &Value, input: &Value, context: &Value) -> Result<Value, String> {
     match template {
         Value::Object(map) => {
@@ -173,8 +222,8 @@ pub fn render_template(template: &Value, input: &Value, context: &Value) -> Resu
             for (key, value) in map {
                 match (key.strip_suffix(".$"), value) {
                     (Some(name), Value::String(text)) => {
-                        let path = Path::parse(text)?;
-                        out.insert(name.to_string(), path.select(input, context)?);
+                        let value = TemplateValue::parse(text)?.evaluate(input, context)?;
+                        out.insert(name.to_string(), value);
                     }
                     _ => {
                         out.insert(key.clone(), render_template(value, input, context)?);

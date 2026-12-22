@@ -220,7 +220,7 @@ pub(super) fn template(
         return Ok(None);
     };
     validate_template(value, &format!("{pointer}/{field}")).map_err(|e| {
-        if e.starts_with("intrinsic") {
+        if e.starts_with("intrinsic") || e.starts_with("unsupported") {
             format!("UNSUPPORTED_BY_SFN_LOCAL: {e}")
         } else {
             format!("SCHEMA_VALIDATION_FAILED: {e}")

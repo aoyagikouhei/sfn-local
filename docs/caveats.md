@@ -16,4 +16,6 @@ Known differences from the real Step Functions.
   `UnknownOperationException`, the Lambda error names for non-function failures (`Lambda.ServiceException`,
   `Lambda.SdkClientException`), not applying `OutputPath` when a `Catch` transitions,
   the messages for rejected `Choice` states, and how `Choice` runs: a non-string value never matching `StringEquals`,
-  `null` counting as present, the cause of `States.NoChoiceMatched`, and `States.Runtime` for an unresolved `Variable`.
+  `null` counting as present, the cause of `States.NoChoiceMatched`, and `States.Runtime` for an unresolved `Variable`,
+  and how JSONPath filters run: `[]` when nothing matches, an array for a single match, a non-string value never matching,
+  and `States.Runtime` when the filtered value is not an array.
