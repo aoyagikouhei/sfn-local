@@ -3,6 +3,8 @@
 
 use serde_json::{Value, json};
 
+use crate::asl::reason::Reason;
+
 use super::retry::TIMEOUT;
 
 /// ステートの失敗（`Error` と `Cause`）。
@@ -10,7 +12,7 @@ use super::retry::TIMEOUT;
 pub struct Failure {
     pub error: String,
     /// `None` は、Task の時間切れと、INLINE の Map の子の `Cause` の無い Fail。
-    pub cause: Option<String>,
+    pub cause: Option<Reason>,
 }
 
 impl Failure {
@@ -18,10 +20,10 @@ impl Failure {
         Self::with_cause(error, cause.to_string())
     }
 
-    pub fn with_cause(error: &str, cause: String) -> Self {
+    pub fn with_cause(error: &str, cause: impl Into<Reason>) -> Self {
         Self {
             error: error.to_string(),
-            cause: Some(cause),
+            cause: Some(cause.into()),
         }
     }
 
@@ -31,7 +33,7 @@ impl Failure {
         let error = Some(&self.error).filter(|error| !error.is_empty());
         let cause = match &self.cause {
             None if self.error == TIMEOUT => Some(""),
-            cause => cause.as_deref(),
+            cause => cause.as_ref().map(Reason::text),
         };
         json!({ "Error": error, "Cause": cause })
     }
@@ -42,7 +44,7 @@ pub(super) const RUNTIME: &str = "States.Runtime";
 /// エンジンが作る `States.Runtime`。中身は、前置きを付ける前の `Cause`。Retry・Catch では拾えず、実行ごと失敗させる（ASL の仕様）。
 ///
 /// `Failure` と型を分けて、Fail の `Error` や関数の `errorType` が同じ名前を名乗ったものと区別する（そちらに前置きは付けない）。
-pub(super) struct RuntimeError(pub(super) String);
+pub(super) struct RuntimeError(pub(super) Reason);
 
 /// ステートが実行を失敗させる理由。`walk` が `Terminal` に変える。
 pub(super) enum Halt {
@@ -57,7 +59,7 @@ impl Halt {
     /// Map の ItemsPath のエラー（ここを通さない）。ResultSelector・ResultPath（Catch のものも）・ItemSelector・文字列でない
     /// FunctionName は未実測で、付く方とみなした。
     ///
-    /// `entered` は、履歴の無い DISTRIBUTED の Map の子では `None`。本物の番号が分からないので、番号の部分ごと省く（stderr にだけ出る）。
+    /// `entered` は、履歴の無い DISTRIBUTED の Map の子では `None`。本物の番号が分からないので、番号の部分ごと省く（ログにだけ出る）。
     pub(super) fn locate(self, name: &str, entered: Option<u64>) -> Terminal {
         match self {
             Self::Failed(terminal) => terminal,
@@ -67,9 +69,9 @@ impl Halt {
                     .unwrap_or_default();
                 Terminal::Failed {
                     error: Some(RUNTIME.into()),
-                    cause: Some(format!(
-                        "An error occurred while executing the state '{name}'{entered}. {cause}"
-                    )),
+                    cause: Some(cause.prefixed(&format!(
+                        "An error occurred while executing the state '{name}'{entered}. "
+                    ))),
                 }
             }
         }
@@ -92,7 +94,7 @@ impl From<Failure> for Halt {
 pub(super) enum Terminal {
     Failed {
         error: Option<String>,
-        cause: Option<String>,
+        cause: Option<Reason>,
     },
 }
 

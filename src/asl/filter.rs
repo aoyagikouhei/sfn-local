@@ -5,6 +5,7 @@
 use serde_json::Value;
 
 use super::path::Path;
+use super::reason::Reason;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Filter {
@@ -40,7 +41,7 @@ impl Filter {
     /// - 配列でも object でもない値と、手前のパスがたどれない値で切れたときは `None`
     ///   （呼び出し側が「見つからない」の実行時エラーにする）。後者の実測は `null` と文字列だけ
     ///   （`Path::breaks_at_wrong_type`）。
-    pub(super) fn select(&self, input: &Value, context: &Value) -> Result<Option<Value>, String> {
+    pub(super) fn select(&self, input: &Value, context: &Value) -> Result<Option<Value>, Reason> {
         let items = match self.base.find(input, context) {
             None if self.base.breaks_at_wrong_type(input, context) => return Ok(None),
             None => &[],
@@ -59,7 +60,7 @@ impl Filter {
 
     /// 数値との比較だけが、ほかに一致する要素があっても全体のエラーになる。フィールドの無い要素と、
     /// 値が `null`・真偽値・object・配列の要素は一致しないだけ（2026-12-22 実測）。
-    fn matches(&self, item: &Value) -> Result<bool, String> {
+    fn matches(&self, item: &Value) -> Result<bool, Reason> {
         let value = self
             .fields
             .iter()
@@ -69,7 +70,8 @@ impl Filter {
             Some(Value::Number(_)) => Err(format!(
                 "Invalid comparison between different data types: {}",
                 self.base.text()
-            )),
+            )
+            .into()),
             _ => Ok(false),
         }
     }
@@ -146,7 +148,7 @@ mod tests {
     use super::super::path::TemplateValue;
     use super::*;
 
-    fn select(text: &str, input: &Value) -> Result<Option<Value>, String> {
+    fn select(text: &str, input: &Value) -> Result<Option<Value>, Reason> {
         TemplateValue::parse(text)?.evaluate(input, &json!({"Execution": {"Input": input}}))
     }
 
@@ -177,7 +179,9 @@ mod tests {
             json!({"s": 1}),
         ] {
             assert_eq!(
-                select("$.r[?(@.s=='x')]", &json!({"r": results})).unwrap_err(),
+                select("$.r[?(@.s=='x')]", &json!({"r": results}))
+                    .unwrap_err()
+                    .text(),
                 "Invalid comparison between different data types: $.r[?(@.s=='x')]"
             );
         }

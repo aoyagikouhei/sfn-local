@@ -7,6 +7,7 @@ use serde_json::Value;
 use serde_json::ser::{CharEscape, Formatter, Serializer};
 
 use super::path::Path;
+use super::reason::Reason;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct JsonToString {
@@ -46,15 +47,17 @@ impl JsonToString {
     }
 
     /// パスが無いときの文言は 2026-12-22 実測。配列の範囲の外の添字は未実測で、「無い」とみなした。
-    pub(super) fn evaluate(&self, input: &Value, context: &Value) -> Result<String, String> {
+    pub(super) fn evaluate(&self, input: &Value, context: &Value) -> Result<String, Reason> {
         match self.path.find(input, context) {
             Some(value) => Ok(json_to_string(value)),
-            None => Err(format!(
-                "The function '{}' had the following error: The JsonPath argument for the field '{}' could not be found in the input '{}'",
-                self.text,
-                self.path.text(),
-                self.path.root(input, context)
-            )),
+            None => {
+                let (text, path) = (&self.text, self.path.text());
+                Err(Reason::quoting(self.path.root(input, context), |root| {
+                    format!(
+                        "The function '{text}' had the following error: The JsonPath argument for the field '{path}' could not be found in the input '{root}'"
+                    )
+                }))
+            }
         }
     }
 }
@@ -92,7 +95,9 @@ mod tests {
 
     fn evaluate(text: &str, input: &str) -> Result<String, String> {
         let input = serde_json::from_str(input).unwrap();
-        JsonToString::parse(text)?.evaluate(&input, &json!({"c": 1}))
+        JsonToString::parse(text)?
+            .evaluate(&input, &json!({"c": 1}))
+            .map_err(Reason::into_text)
     }
 
     /// 2026-12-22 実測。

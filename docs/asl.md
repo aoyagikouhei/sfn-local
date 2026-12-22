@@ -76,8 +76,8 @@ A Map state runs its `ItemProcessor` once per item. `ProcessorConfig` selects on
 - If a child fails, the other children stop at once.
 - `$$.State` inside a child is the state of the child, and there is no `$$.Map`.
 - In `DISTRIBUTED` mode a child is not visible through the API: `DescribeExecution` does not find it. As on the real service, its
-  error is not in the result of the Map state. sfn-local writes it to stderr:
-  `sfn-local: child 0 of the Map state 'M' failed: <error>: <cause>`. The history of a child is not kept, so a `States.Runtime` there
+  error is not in the result of the Map state. It is only in the [execution log](configuration.md#execution-log), as `MapChildFailed`
+  (when embedding sfn-local, set `log`). The history of a child is not kept, so a `States.Runtime` there
   names the state without an event id.
 - If `ItemsPath` does not resolve, the execution fails with `States.ReferencePathConflict`. If its value is not of a type in the table
   above, it fails with `States.Runtime`. `Catch` does not match either of them.

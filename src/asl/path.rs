@@ -6,6 +6,7 @@ use serde_json::{Map, Value};
 
 use super::filter::Filter;
 use super::intrinsic::JsonToString;
+use super::reason::Reason;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Segment {
@@ -99,13 +100,14 @@ impl Path {
     }
 
     /// `find` と同じ値を取り出す。無ければ実行時エラーの文言。
-    pub fn select(&self, input: &Value, context: &Value) -> Result<Value, String> {
+    pub fn select(&self, input: &Value, context: &Value) -> Result<Value, Reason> {
         self.find(input, context).cloned().ok_or_else(|| {
             let normalized = self.normalized();
             format!(
                 "Invalid path '{}' : No results for path: {normalized}",
                 self.text
             )
+            .into()
         })
     }
 
@@ -162,7 +164,7 @@ impl Path {
     }
 
     /// ResultPath の書き込み。途中のフィールドが無ければ object を作る。
-    pub fn assign(&self, root: Value, value: Value) -> Result<Value, String> {
+    pub fn assign(&self, root: Value, value: Value) -> Result<Value, Reason> {
         let fields: Vec<&str> = self
             .segments
             .iter()
@@ -176,6 +178,7 @@ impl Path {
                 "Unable to apply ResultPath '{}': the input is not a JSON object at that path",
                 self.text
             )
+            .into()
         })
     }
 }
@@ -218,15 +221,17 @@ fn unsupported_path(text: &str) -> String {
 
 /// 値が見つからないパスの文言（2026-12-22 実測）。本物は入力を空白つき（`{"a": 1}`）で出す。
 /// `$$` のパスなら、入力の代わりにコンテキストオブジェクトを出す（同じ日に実測）。
-pub(super) fn not_found(path: &str, field: &str, input: &Value, context: &Value) -> String {
+pub(super) fn not_found(path: &str, field: &str, input: &Value, context: &Value) -> Reason {
     let root = if path.starts_with("$$") {
         context
     } else {
         input
     };
-    format!(
-        "The JSONPath '{path}' specified for the field '{field}' could not be found in the input '{root}'"
-    )
+    Reason::quoting(root, |root| {
+        format!(
+            "The JSONPath '{path}' specified for the field '{field}' could not be found in the input '{root}'"
+        )
+    })
 }
 
 /// テンプレートの `.$` で終わるキーに書ける値。
@@ -253,7 +258,7 @@ impl TemplateValue {
     ///
     /// 実測（2026-12-22）は `Parameters` で空の配列の `[0]` だけ。空でない配列と `ResultSelector` でも同じとみなした。
     /// 添字の後ろに続くパス（`$.a[0].b`）は未実測で、`None` のままにする。
-    pub(super) fn evaluate(&self, input: &Value, context: &Value) -> Result<Option<Value>, String> {
+    pub(super) fn evaluate(&self, input: &Value, context: &Value) -> Result<Option<Value>, Reason> {
         match self {
             Self::Path(path) => Ok(match path.find(input, context) {
                 Some(value) => Some(value.clone()),
@@ -295,7 +300,7 @@ pub fn validate_template(template: &Value, pointer: &str) -> Result<(), String> 
 }
 
 /// Parameters・ResultSelector を評価する。`.$` で終わるキーは式の値に置き換え、キーから `.$` を落とす。
-pub fn render_template(template: &Value, input: &Value, context: &Value) -> Result<Value, String> {
+pub fn render_template(template: &Value, input: &Value, context: &Value) -> Result<Value, Reason> {
     match template {
         Value::Object(map) => {
             let mut out = Map::new();
@@ -346,7 +351,7 @@ mod tests {
             ("$$.x", "$$['x']"),
         ] {
             assert_eq!(
-                get(path).unwrap_err(),
+                get(path).unwrap_err().text(),
                 format!("Invalid path '{path}' : No results for path: {normalized}")
             );
         }
@@ -456,7 +461,9 @@ mod tests {
     fn テンプレートで見つからないパスの文言() {
         let template = json!({"n": {"r.$": "$.a.b"}});
         assert_eq!(
-            render_template(&template, &json!({"a": 1}), &json!({})).unwrap_err(),
+            render_template(&template, &json!({"a": 1}), &json!({}))
+                .unwrap_err()
+                .text(),
             r#"The JSONPath '$.a.b' specified for the field 'r.$' could not be found in the input '{"a":1}'"#
         );
     }
@@ -490,7 +497,8 @@ mod tests {
     fn 見つからない_ドル2つ_のパスの文言にはコンテキストが入る() {
         assert_eq!(
             render_template(&json!({"r.$": "$$.x"}), &json!({"a": 1}), &json!({"c": 2}))
-                .unwrap_err(),
+                .unwrap_err()
+                .text(),
             r#"The JSONPath '$$.x' specified for the field 'r.$' could not be found in the input '{"c":2}'"#
         );
     }

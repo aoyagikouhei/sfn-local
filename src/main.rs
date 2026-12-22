@@ -2,7 +2,7 @@ use std::error::Error;
 use std::io;
 
 use sfn_local::Server;
-use sfn_local::config::Config;
+use sfn_local::config::{Config, LOG_KEY};
 
 /// ローカル用の Step Functions 代役。
 #[tokio::main]
@@ -16,7 +16,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // 起動より先に受け始める。起動の途中で届いたシグナルも取りこぼさない。
     let stop_signal =
         stop_signal().unwrap_or_else(|e| exit(format!("シグナルを受けられません: {e}")));
-    let config = Config::from_env().unwrap_or_else(|reason| exit(reason));
+    let mut config = Config::from_env().unwrap_or_else(|reason| exit(reason));
+    // 組み込んで使うときの既定は「出さない」なので、出す方の既定はバイナリの側で決める。
+    if std::env::var_os(LOG_KEY).is_none() {
+        config.log = true;
+    }
     let settings = format!(
         "region: {}, account: {}, lambda endpoint: {}",
         config.region,

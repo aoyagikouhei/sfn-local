@@ -12,8 +12,10 @@ use uuid::Uuid;
 use crate::asl::definition::State;
 use crate::asl::map::{ItemsError, MapState, Mode};
 use crate::asl::path::render_template;
+use crate::asl::reason::Reason;
 use crate::history::Body;
 
+use super::log::Log;
 use super::retry::{Outcome, Retries, catch};
 use super::trail::Trail;
 use super::{Failure, Halt, RUNTIME, Run, RuntimeError, Terminal, finish, input_of, walk};
@@ -57,13 +59,13 @@ pub(super) async fn run_map(
                     error: error.clone().unwrap_or_default(),
                     cause,
                 };
-                if !retries.wait(run, &failure).await {
+                if !retries.wait(run, &trail.log, name, &failure).await {
                     break (failure, error);
                 }
             }
         }
     };
-    catch(&map.catch, failure, input).map_err(|halt| match halt {
+    catch(&map.catch, failure, input, &trail.log, name).map_err(|halt| match halt {
         // `Error` の無い Fail は、拾われなければ無いまま返す。
         Halt::Failed(Terminal::Failed {
             error: Some(text),
@@ -129,13 +131,15 @@ async fn run_children(
         while running.len() < limit
             && let Some((index, input)) = waiting.next()
         {
+            let log = trail.log.child(name, index);
             let trail = match map.mode {
                 Mode::Inline => {
                     let mut trail = trail.branch(previous);
+                    trail.log = log;
                     trail.record(Body::map_iteration("Started", name, index));
                     trail
                 }
-                Mode::Distributed => Trail::silent(),
+                Mode::Distributed => Trail::silent(log),
             };
             running.push(child(run, trail, map, &label, index, input));
         }
@@ -153,25 +157,23 @@ async fn run_children(
             // INLINE の子の Error と Cause は、そのまま Map のものになる（2026-12-22 実測）。
             Some((index, mut child, Err(terminal))) if map.mode == Mode::Inline => {
                 // MapStateFailed は、MapIterationFailed ではなく、その前を指す。
+                log_child_failed(&child.log, &terminal);
                 trail.last = child.last;
                 child.record(Body::map_iteration("Failed", name, index));
                 trail.record(Body::map_state_failed());
                 return Err(terminal);
             }
             // 子のエラー名と cause は親に出ない（2026-12-22 実測）。本物なら子の実行を見れば分かるが、
-            // sfn-local は子の実行を見せないので、ここで出さないと原因がどこにも残らない。
-            Some((index, _, Err(Terminal::Failed { error, cause }))) => {
-                let (error, cause) = (error.unwrap_or_default(), cause.unwrap_or_default());
-                eprintln!(
-                    "sfn-local: child {index} of the Map state '{name}' failed: {error}: {cause}"
-                );
+            // sfn-local は子の実行を見せないので、原因が残るのはログだけ。
+            Some((_, child, Err(terminal))) => {
+                log_child_failed(&child.log, &terminal);
                 let failure = Failure::new(
                     "States.ExceedToleratedFailureThreshold",
                     "The specified tolerated failure threshold was exceeded",
                 );
                 trail.record(Body::map_run_failed(
                     &failure.error,
-                    failure.cause.as_deref(),
+                    failure.cause.as_ref().map(Reason::text),
                 ));
                 trail.record(Body::map_state_failed());
                 return Err(failure.into());
@@ -187,6 +189,12 @@ async fn run_children(
             }
         }
     }
+}
+
+fn log_child_failed(log: &Log, Terminal::Failed { error, cause }: &Terminal) {
+    log.write("MapChildFailed", |line| {
+        line.error(error.as_deref(), cause.as_ref().map(Reason::logged));
+    });
 }
 
 /// `walk` は Map を通して自分を呼ぶので、型の大きさが決まるようにここで箱に入れる。

@@ -12,6 +12,7 @@ see [embedding.md](embedding.md).
 | `SFN_LOCAL_LAMBDA_ENDPOINT` | none | Lambda Invoke API endpoint (`http://` only). Without it, Lambda tasks fail with `Lambda.SdkClientException`. |
 | `SFN_LOCAL_LAMBDA_FUNCTION_MAP` | none | Lambda function names to replace, as `<name in the definition>=<local name>` separated by commas. See [below](#lambda-function-names). |
 | `SFN_LOCAL_WAIT_TIME_SCALE` | `1` | Factor applied to `Wait` and `Retry` delays. See [below](#wait-time-scale). |
+| `SFN_LOCAL_LOG` | `on` | `on` or `off`: whether to log what executions do. See [below](#execution-log). |
 
 State machines loaded from the directory are `STANDARD` with the role `arn:aws:iam::<account>:role/sfn-local`.
 If any file cannot be loaded (invalid or unsupported definition, name that is not a valid state machine name), sfn-local
@@ -50,3 +51,34 @@ SFN_LOCAL_WAIT_TIME_SCALE=0.01   # a 300-second Wait takes 3 seconds
 ## State machine ARNs
 
 To use ARNs that match another environment, set the region and account ID to the values in those ARNs.
+
+## Execution log
+
+sfn-local writes one line to stderr for each thing that happens in an execution. Set `SFN_LOCAL_LOG=off` to stop it.
+
+```
+2026-12-23T06:35:16.789Z ExecutionStarted execution=orders:run-1
+2026-12-23T06:35:16.790Z StateEntered execution=orders:run-1 state="Each" type=Map
+2026-12-23T06:35:16.790Z StateEntered execution=orders:run-1 child="Each[3]" state="Work" type=Task
+2026-12-23T06:35:16.802Z LambdaFailed execution=orders:run-1 child="Each[3]" state="Work" function="worker" ms=12 error="Boom" cause="{\"errorType\":\"Boom\"}"
+2026-12-23T06:35:16.802Z Retrying execution=orders:run-1 child="Each[3]" state="Work" retry=1 delay_seconds=2.0 error="Boom"
+```
+
+| Event | Fields after `execution` and `child` |
+|---|---|
+| `ExecutionStarted`, `ExecutionSucceeded`, `ExecutionTimedOut` | none |
+| `ExecutionFailed`, `ExecutionAborted` | `error`, `cause` |
+| `StateEntered` | `state`, `type` |
+| `LambdaSucceeded`, `LambdaFailed` | `state`, `function` (as written in the definition, before `SFN_LOCAL_LAMBDA_FUNCTION_MAP`), `ms`, and `error` and `cause` of a failure |
+| `Retrying` | `state`, `retry` (1 for the first retry), `delay_seconds` (after `SFN_LOCAL_WAIT_TIME_SCALE`), `error` |
+| `Caught` | `state`, `next`, `error` |
+| `MapChildFailed` | `error`, `cause` |
+
+- `execution` is `<state machine name>:<execution name>`. `child` is the Map state and the index of the item, from 0; for a Map inside a
+  Map it is like `Outer[1]/Inner[0]`.
+- Values in quotes are JSON strings, so a line break inside a `cause` does not break the line. `error` and `cause` are left out if there is none.
+- Inputs, outputs and payloads are not logged. Where sfn-local quotes the input in a `cause` of its own (for example when a path does not
+  resolve), the log has `(omitted)` instead; the API and the history return the full text. A `cause` returned by a function or written by a
+  `Fail` state is logged as it is, and so is a function name read from the input.
+- An execution that is still running when sfn-local exits has no line for its end.
+- If you start sfn-local with stderr connected to a pipe, keep reading the pipe or set `SFN_LOCAL_LOG=off`. When the pipe is full, executions wait.

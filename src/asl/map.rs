@@ -7,6 +7,7 @@ use super::fields::{
     optional_str, optional_u64, prefix, required_str, result_path, schema, template, unsupported,
 };
 use super::path::Path;
+use super::reason::Reason;
 use super::task::{Catcher, Retrier, catchers, retriers};
 
 /// INLINE で同時に動く子の数の上限（AWS の文書の値。未実測）。
@@ -40,9 +41,9 @@ pub struct MapState {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ItemsError {
     /// 先が無い（`States.ReferencePathConflict`）。
-    Missing(String),
+    Missing(Reason),
     /// 配列でない（`States.Runtime`）。DISTRIBUTED では object もよい。
-    NotItems(String),
+    NotItems(Reason),
 }
 
 impl MapState {
@@ -61,16 +62,16 @@ impl MapState {
                     Mode::Inline => "array",
                     Mode::Distributed => "array or object",
                 };
-                Err(ItemsError::NotItems(format!(
-                    "Reference path \"{text}\" must point to {expected}."
-                )))
+                Err(ItemsError::NotItems(
+                    format!("Reference path \"{text}\" must point to {expected}.").into(),
+                ))
             }
             None => {
                 let step = text.trim_start_matches('$').trim_start_matches('.');
                 let root = self.items_path.root(input, context);
-                Err(ItemsError::Missing(format!(
-                    "Unable to apply step \"{step}\" to input {root}"
-                )))
+                Err(ItemsError::Missing(Reason::quoting(root, |root| {
+                    format!("Unable to apply step \"{step}\" to input {root}")
+                })))
             }
         }
     }

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Log what executions do (start and end, states, Lambda calls, retries, catches, failed Map children) to stderr, one line each. On by default in the binary and the Docker image; turn it off with `SFN_LOCAL_LOG=off` ([docs/configuration.md](docs/configuration.md#execution-log)).
+- With an embedded `Server`, the log is off unless `Config::log` is set. The failure of a child of a `DISTRIBUTED` Map, always written to stderr before, is now part of this log as `MapChildFailed` ([docs/embedding.md](docs/embedding.md#config)).
+
 ## [0.1.0] - 2026-12-23
 
 - Add the server skeleton: `POST /` dispatch by `X-Amz-Target` ([docs/api.md](docs/api.md)).

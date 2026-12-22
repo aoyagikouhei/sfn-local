@@ -200,6 +200,7 @@ fn describe(error: &reqwest::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::asl::reason::Reason;
 
     #[test]
     fn 関数名は名前_arn_部分_arn_のどれからでも取り出す() {
@@ -228,7 +229,7 @@ mod tests {
         let failure = read(r#"{"errorType":"Boom","errorMessage":"x"}"#).unwrap();
         assert_eq!(failure.error, "Boom");
         assert_eq!(
-            failure.cause.as_deref(),
+            failure.cause.as_ref().map(Reason::text),
             Some(r#"{"errorType":"Boom","errorMessage":"x"}"#)
         );
     }
