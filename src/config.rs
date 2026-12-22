@@ -11,6 +11,8 @@ pub const DEFAULT_ACCOUNT_ID: &str = "123456789012";
 
 const FUNCTION_MAP_KEY: &str = "SFN_LOCAL_LAMBDA_FUNCTION_MAP";
 const WAIT_TIME_SCALE_KEY: &str = "SFN_LOCAL_WAIT_TIME_SCALE";
+/// 実行の経過のログを出すか（`on` か `off`）。
+pub const LOG_KEY: &str = "SFN_LOCAL_LOG";
 
 /// sfn-local の設定。バイナリは環境変数から読む（[`Config::from_env`]）。
 ///
@@ -35,10 +37,12 @@ pub struct Config {
     pub lambda_function_map: BTreeMap<String, String>,
     /// Wait の秒数と Retry の間隔に掛ける倍率。0 より大きい有限の数。`TimeoutSeconds` には掛けない。
     pub wait_time_scale: f64,
+    /// 実行の経過を stderr に出すか。バイナリだけは、環境変数が無ければ出す（main.rs）。
+    pub log: bool,
 }
 
 impl Default for Config {
-    /// 環境変数が 1 つも無いときと同じ設定。
+    /// 環境変数が 1 つも無いときの `from_env` と同じ設定。
     fn default() -> Self {
         Self {
             bind_address: DEFAULT_BIND_ADDRESS.into(),
@@ -48,6 +52,7 @@ impl Default for Config {
             lambda_endpoint: None,
             lambda_function_map: BTreeMap::new(),
             wait_time_scale: 1.0,
+            log: false,
         }
     }
 }
@@ -80,6 +85,14 @@ impl Config {
                     .parse()
                     .map_err(|_| invalid_wait_time_scale(&format!("{text:?}")))?,
                 None => default.wait_time_scale,
+            },
+            log: match non_empty(LOG_KEY)?.as_deref() {
+                Some("on") => true,
+                Some("off") => false,
+                Some(other) => {
+                    return Err(format!("{LOG_KEY}: on か off を書いてください: {other:?}"));
+                }
+                None => default.log,
             },
         };
         config.validate()?;
@@ -169,6 +182,7 @@ mod tests {
         assert_eq!(config.lambda_endpoint, None);
         assert!(config.lambda_function_map.is_empty());
         assert_eq!(config.wait_time_scale, 1.0);
+        assert!(!config.log);
     }
 
     #[test]
@@ -184,6 +198,7 @@ mod tests {
                 "prod-worker=worker,Prod_2=worker",
             ),
             ("SFN_LOCAL_WAIT_TIME_SCALE", "0.01"),
+            ("SFN_LOCAL_LOG", "on"),
         ]))
         .unwrap();
         assert_eq!(config.bind_address, "127.0.0.1:9000");
@@ -205,12 +220,18 @@ mod tests {
             ])
         );
         assert_eq!(config.wait_time_scale, 0.01);
+        assert!(config.log);
     }
 
     #[test]
     fn 形の崩れた値は起動時に止める() {
         let cases = [
             (("SFN_LOCAL_BIND", " "), "SFN_LOCAL_BIND: 空です"),
+            (("SFN_LOCAL_LOG", ""), "SFN_LOCAL_LOG: 空です"),
+            (
+                ("SFN_LOCAL_LOG", "ON"),
+                "SFN_LOCAL_LOG: on か off を書いてください: \"ON\"",
+            ),
             (
                 ("SFN_LOCAL_ACCOUNT_ID", "abc"),
                 "SFN_LOCAL_ACCOUNT_ID: 数字だけで書いてください: \"abc\"",

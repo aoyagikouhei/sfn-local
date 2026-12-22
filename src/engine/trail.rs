@@ -4,25 +4,31 @@ use crate::history::Body;
 use crate::store::Store;
 use crate::time::now_millis;
 
+use super::log::Log;
+
 pub(super) struct Trail<'a> {
     /// 書き先の Store と実行の ARN。`None` なら何も書かない（DISTRIBUTED の Map の子は別の実行で、履歴を見る API が無い）。
     target: Option<(&'a Store, &'a str)>,
+    /// 履歴の無い子でも書く。
+    pub(super) log: Log,
     /// 直前のイベントの `id`。次のイベントの `previousEventId` になる。
     pub(super) last: u64,
 }
 
 impl<'a> Trail<'a> {
     /// 実行の始まり。最初のステートの `previousEventId` は、`ExecutionStarted` の 1 ではなく 0（2026-12-22 実測）。
-    pub(super) fn new(store: &'a Store, arn: &'a str) -> Self {
+    pub(super) fn new(store: &'a Store, arn: &'a str, log: Log) -> Self {
         Self {
             target: Some((store, arn)),
+            log,
             last: 0,
         }
     }
 
-    pub(super) fn silent() -> Self {
+    pub(super) fn silent(log: Log) -> Self {
         Self {
             target: None,
+            log,
             last: 0,
         }
     }
@@ -31,6 +37,7 @@ impl<'a> Trail<'a> {
     pub(super) fn branch(&self, last: u64) -> Self {
         Self {
             target: self.target,
+            log: self.log.clone(),
             last,
         }
     }

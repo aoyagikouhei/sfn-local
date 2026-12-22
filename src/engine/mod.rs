@@ -1,9 +1,11 @@
 //! 実行エンジン。ステートを順にたどり、Task で Lambda を呼ぶ。実行ごとに 1 つの tokio タスクで動く。Task ステートの実行は `task`、Wait ステートは `wait`、Map ステートは `map`、
-//! Retry・Catch は `retry`、コンテキストオブジェクトは `context`、履歴の中での現在地は `trail`。
+//! Retry・Catch は `retry`、失敗の型は `failure`、経過のログは `log`、コンテキストオブジェクトは `context`、履歴の中での現在地は `trail`。
 
 mod context;
 pub mod executions;
+mod failure;
 pub mod lambda;
+pub mod log;
 mod map;
 mod retry;
 mod task;
@@ -17,101 +19,20 @@ use serde_json::{Value, json};
 
 use crate::asl::definition::{Flow, State, StateKind};
 use crate::asl::path::{Path, render_template};
+use crate::asl::reason::Reason;
 use crate::history::Body;
-use crate::store::{Execution, StateMachine, Status, Store};
+use crate::store::{Ended, Execution, StateMachine, Status, Store};
 use crate::time::now_millis;
 
 use self::context::Context;
 use self::executions::Executions;
+use self::failure::{Failure, Halt, RUNTIME, RuntimeError, Terminal};
 use self::lambda::Lambda;
+use self::log::Log;
 use self::map::run_map;
-use self::retry::TIMEOUT;
 use self::task::run_task;
 use self::trail::Trail;
 use self::wait::run_wait;
-
-/// ステートの失敗（`Error` と `Cause`）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Failure {
-    pub error: String,
-    /// `None` は、Task の時間切れと、INLINE の Map の子の `Cause` の無い Fail。
-    pub cause: Option<String>,
-}
-
-impl Failure {
-    pub fn new(error: &str, cause: &str) -> Self {
-        Self::with_cause(error, cause.to_string())
-    }
-
-    pub fn with_cause(error: &str, cause: String) -> Self {
-        Self {
-            error: error.to_string(),
-            cause: Some(cause),
-        }
-    }
-
-    /// Catch が ResultPath に渡すエラーの object。`cause` が無ければ、Task の時間切れは空文字列、Fail は `null`。
-    /// `Error` の無い Fail（`error` が空）も `null`（どちらも 2026-12-22 実測。Fail は Parallel の Catch で測った）。
-    fn to_output(&self) -> Value {
-        let error = Some(&self.error).filter(|error| !error.is_empty());
-        let cause = match &self.cause {
-            None if self.error == TIMEOUT => Some(""),
-            cause => cause.as_deref(),
-        };
-        json!({ "Error": error, "Cause": cause })
-    }
-}
-
-const RUNTIME: &str = "States.Runtime";
-
-/// エンジンが作る `States.Runtime`。中身は、前置きを付ける前の `Cause`。Retry・Catch では拾えず、実行ごと失敗させる（ASL の仕様）。
-///
-/// `Failure` と型を分けて、Fail の `Error` や関数の `errorType` が同じ名前を名乗ったものと区別する（そちらに前置きは付けない）。
-struct RuntimeError(String);
-
-/// ステートが実行を失敗させる理由。`walk` が `Terminal` に変える。
-enum Halt {
-    Runtime(RuntimeError),
-    Failed(Terminal),
-}
-
-impl Halt {
-    /// `States.Runtime` の `Cause` に、ステートの名前と、入ったイベントの `id` の前置きを付ける（2026-12-22 実測）。
-    ///
-    /// 実測で付いたのは InputPath・OutputPath・Parameters・Choice・SecondsPath・ErrorPath・CausePath のエラー、付かなかったのは
-    /// Map の ItemsPath のエラー（ここを通さない）。ResultSelector・ResultPath（Catch のものも）・ItemSelector・文字列でない
-    /// FunctionName は未実測で、付く方とみなした。
-    ///
-    /// `entered` は、履歴の無い DISTRIBUTED の Map の子では `None`。本物の番号が分からないので、番号の部分ごと省く（stderr にだけ出る）。
-    fn locate(self, name: &str, entered: Option<u64>) -> Terminal {
-        match self {
-            Self::Failed(terminal) => terminal,
-            Self::Runtime(RuntimeError(cause)) => {
-                let entered = entered
-                    .map(|id| format!(" (entered at the event id #{id})"))
-                    .unwrap_or_default();
-                Terminal::Failed {
-                    error: Some(RUNTIME.into()),
-                    cause: Some(format!(
-                        "An error occurred while executing the state '{name}'{entered}. {cause}"
-                    )),
-                }
-            }
-        }
-    }
-}
-
-impl From<RuntimeError> for Halt {
-    fn from(error: RuntimeError) -> Self {
-        Self::Runtime(error)
-    }
-}
-
-impl From<Failure> for Halt {
-    fn from(failure: Failure) -> Self {
-        Self::Failed(failure.into())
-    }
-}
 
 /// 実行を始める。StartExecution の応答は待たずに返す。
 pub fn spawn(
@@ -121,6 +42,7 @@ pub fn spawn(
     state_machine: StateMachine,
     execution: Execution,
     wait_time_scale: f64,
+    log: Log,
 ) {
     let arn = execution.arn.clone();
     executions.spawn(arn, async move {
@@ -128,18 +50,34 @@ pub fn spawn(
         if !store.is_running(&execution.arn) {
             return;
         }
-        let status = run(&store, &lambda, &state_machine, &execution, wait_time_scale).await;
-        store.finish(&execution.arn, status);
+        log.write("ExecutionStarted", |_| {});
+        let run = run(
+            &store,
+            &lambda,
+            &state_machine,
+            &execution,
+            wait_time_scale,
+            &log,
+        );
+        let (status, cause) = run.await;
+        let line = log.ended(&status, cause.as_ref().map(Reason::logged));
+        let ended = store.finish(&execution.arn, status);
+        // 先に StopExecution が終わらせていたら、その行がもう出ている。
+        if let (Some(line), Some(Ended { now: true, .. })) = (line, ended) {
+            line.write();
+        }
     });
 }
 
+/// 終わり方と、失敗ならその `Cause`（ログに出す形も持つ）。
 async fn run(
     store: &Store,
     lambda: &Lambda,
     state_machine: &StateMachine,
     execution: &Execution,
     wait_time_scale: f64,
-) -> Status {
+    log: &Log,
+) -> (Status, Option<Reason>) {
     let definition = &state_machine.definition;
     let input: Value = serde_json::from_str(&execution.input).unwrap_or(Value::Null);
     let run = Run {
@@ -147,7 +85,7 @@ async fn run(
         context: Context::new(state_machine, execution, input.clone()),
         wait_time_scale,
     };
-    let mut trail = Trail::new(store, &execution.arn);
+    let mut trail = Trail::new(store, &execution.arn, log.clone());
     let walk = walk(&run, &mut trail, &definition.flow, input);
 
     let result = match definition.timeout_seconds {
@@ -155,9 +93,8 @@ async fn run(
             Ok(result) => result,
             // 本物の stopDate は startDate + TimeoutSeconds ちょうど。error / cause は返らない（2026-09-08 実測）。
             Err(_) => {
-                return Status::TimedOut {
-                    stop_ms: execution.start_ms + seconds as i64 * 1000,
-                };
+                let stop_ms = execution.start_ms + seconds as i64 * 1000;
+                return (Status::TimedOut { stop_ms }, None);
             }
         },
         None => walk.await,
@@ -165,31 +102,17 @@ async fn run(
 
     let stop_ms = now_millis();
     match result {
-        Ok(output) => Status::Succeeded {
-            stop_ms,
-            output: output.to_string(),
-        },
-        Err(Terminal::Failed { error, cause }) => Status::Failed {
-            stop_ms,
-            error,
-            cause,
-        },
-    }
-}
-
-/// 実行が失敗で終わる理由。Fail ステートは Error / Cause を省略できる。
-enum Terminal {
-    Failed {
-        error: Option<String>,
-        cause: Option<String>,
-    },
-}
-
-impl From<Failure> for Terminal {
-    fn from(failure: Failure) -> Self {
-        Terminal::Failed {
-            error: Some(failure.error),
-            cause: failure.cause,
+        Ok(output) => {
+            let output = output.to_string();
+            (Status::Succeeded { stop_ms, output }, None)
+        }
+        Err(Terminal::Failed { error, cause }) => {
+            let status = Status::Failed {
+                stop_ms,
+                error,
+                cause: cause.as_ref().map(|cause| cause.text().to_string()),
+            };
+            (status, cause)
         }
     }
 }
@@ -226,6 +149,10 @@ async fn walk(
         let entered_ms = now_millis();
         let state_type = state_type(&state.kind);
         let entered = trail.record_at(entered_ms, Body::state_entered(state_type, &name, &input));
+        trail.log.write("StateEntered", |line| {
+            line.text("state", &name);
+            line.plain("type", state_type);
+        });
         // 失敗したステートからは出ない（`…StateExited` が無い）。
         let (output, next) = step(run, trail, state, &name, entered_ms, &input)
             .await
@@ -270,6 +197,7 @@ async fn step(
     Ok(match &state.kind {
         StateKind::Fail(fail) => {
             let (error, cause) = fail.evaluate(input, &object).map_err(RuntimeError)?;
+            let cause = cause.map(Reason::from);
             return Err(Halt::Failed(Terminal::Failed { error, cause }));
         }
         StateKind::Succeed => {
@@ -320,7 +248,9 @@ async fn step(
 /// どの規則にも合わず `Default` も無い。`States.NoChoiceMatched` ではなく、Catch でも拾えない（2026-12-22 実測）。
 fn no_choice_matched() -> RuntimeError {
     RuntimeError(
-        "Failed to transition out of the state. The state does not point to a next state.".into(),
+        "Failed to transition out of the state. The state does not point to a next state."
+            .to_string()
+            .into(),
     )
 }
 
@@ -418,6 +348,7 @@ mod tests {
             state_machine,
             execution,
             1.0,
+            Log::new(false, "a"),
         );
 
         // タスクが終わると、持っていた Store を手放す。
@@ -430,16 +361,16 @@ mod tests {
         .expect("Wait に入らずに終わる");
     }
 
-    /// DISTRIBUTED の Map の子の `Cause`（stderr に出る）。履歴が無いので、番号は出さない。
+    /// DISTRIBUTED の Map の子の `Cause`（ログに出る）。履歴が無いので、番号は出さない。
     #[test]
     fn 履歴の無い子の_cause_には番号が無い() {
-        let mut trail = Trail::silent();
+        let mut trail = Trail::silent(Log::new(false, "a"));
         let entered = trail.record_at(0, Body::state_entered("Pass", "A", &Value::Null));
         let Terminal::Failed { error, cause } =
-            Halt::Runtime(RuntimeError("why".into())).locate("A", entered);
+            Halt::Runtime(RuntimeError("why".to_string().into())).locate("A", entered);
         assert_eq!(error.as_deref(), Some(RUNTIME));
         assert_eq!(
-            cause.as_deref(),
+            cause.as_ref().map(Reason::text),
             Some("An error occurred while executing the state 'A'. why")
         );
     }

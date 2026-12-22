@@ -10,6 +10,7 @@ use crate::arn::{
     has_forbidden_name_char, is_arn_like,
 };
 use crate::engine;
+use crate::engine::log::Log;
 use crate::error::{ApiError, constraint};
 use crate::handler::App;
 use crate::request::parse;
@@ -125,6 +126,7 @@ pub(crate) fn start_execution(app: &App, body: &[u8]) -> Response {
                 state_machine,
                 execution,
                 app.config.wait_time_scale,
+                Log::new(app.config.log, &response.execution_arn),
             );
             ok(&response)
         }
