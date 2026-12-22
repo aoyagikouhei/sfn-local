@@ -48,7 +48,8 @@ A template field can select array elements with `[?(@.field=='value')]` at the e
 The last two, and never matching a non-string value (the number `1` and `'1'`), have not been measured on the real service yet.
 
 Every other filter (other operators, `&&` / `||`, numbers, wildcards, `..`, a path after the filter) is rejected when the
-definition is loaded. Filters are also rejected in `InputPath`, `OutputPath`, `ResultPath` and `Variable`, which take reference paths.
+definition is loaded. sfn-local also rejects filters in
+`InputPath`, `OutputPath` and `Variable`. `ResultPath` can never have one, because ASL requires a reference path there.
 
 ### Path errors
 

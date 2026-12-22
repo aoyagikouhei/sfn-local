@@ -1,5 +1,6 @@
 //! JSONPath のフィルタ。対応するのは、パスの最後に置いた `[?(@.field=='value')]` だけ。
-//! 参照パスではないので `Path` とは別の型にし、`ResultPath` や Choice の `Variable` には渡せないようにする。
+//! 使えるのは Parameters・ResultSelector のテンプレートの中だけ。`Path` とは別の型にし、ほかの場所には渡せないようにする
+//! （ASL の仕様で参照パスが要るのは `ResultPath`。`InputPath`・`OutputPath`・`Variable` のフィルタは sfn-local の未対応）。
 
 use serde_json::Value;
 

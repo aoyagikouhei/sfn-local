@@ -107,7 +107,7 @@ async fn 配列でない値と無いパスへのフィルタは_states_runtime_�
 }
 
 #[tokio::test]
-async fn 参照パスを求める場所ではフィルタを断る() {
+async fn テンプレートの外ではフィルタを断る() {
     let harness = Harness::start().await;
     let filter = "$.a[?(@.s=='x')]";
     for state in [
