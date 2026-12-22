@@ -23,8 +23,6 @@ Known differences from the real Step Functions.
   - the cause for an unresolved `InputPath` or `OutputPath` is `Invalid path '$.a' : No results for path: $['a']` on the real
     service and `Invalid path '$.a': No results` in sfn-local.
 - Measured on the real service on 2026-12-22 and still different in sfn-local:
-  - a [filter](asl.md#filters) fails with a type error only for numbers, and fails when the path before it breaks at a `null` or
-    a string;
   - a Task that times out has no `cause`, and a `Catch` receives `"Cause": ""`; sfn-local uses `Task timed out.` for both;
   - the cause of a failed `lambda:invoke` function is written without spaces; sfn-local keeps the text Lambda returned (which is
     what the real service does for a function ARN in `Resource`);
@@ -45,6 +43,9 @@ Known differences from the real Step Functions.
 - An index past the end of an array was measured only for `$.a[0]` on `[]` in `Parameters`. sfn-local also gives `null` for a
   non-empty array and in `ResultSelector` and `ItemSelector`, and fails when the path goes on after that index (`$.a[0].b`) or is used in
   `InputPath`, `OutputPath`, `ErrorPath`, `CausePath`, a `StringEquals` `Variable` or the argument of `States.JsonToString`.
+- For the path before a [filter](asl.md#filters), only `$.a.b[?(...)]` with `a` missing, `null` or a string was measured.
+  sfn-local treats the other shapes the same way: a missing field or an index past the end of an array gives `[]`, and any
+  other value that cannot be followed (a number, a boolean, a field of an array, an index of a non-array) fails.
 - Not measured: where a key that `ResultPath` overwrites ends up. sfn-local keeps it in place.
 - Not measured for `Wait`: combining `SecondsPath` with `InputPath`.
 - Not measured for `Fail` and `States.JsonToString`: the message for having both `Error` and `ErrorPath` (or `Cause` and

@@ -105,16 +105,16 @@ A template field can select array elements with `[?(@.field=='value')]` at the e
   in single quotes without `\`. Spaces are allowed around `==` and just inside the parentheses.
 - An element that does not have the field does not match.
 - If nothing matches the result is `[]`, and a single match is still an array.
-- If the path before the filter does not resolve, the result is `[]`.
+- If the path before the filter does not resolve because something is missing, the result is `[]`. If it breaks at a value
+  that cannot be followed (`$.a.b[?(...)]` when `a` is `null` or a string), the execution fails with `States.Runtime`.
 - If its value is an object, the object itself is tested as a single element.
 - If its value is anything else (`null`, a string, a number, a boolean), the execution fails with `States.Runtime`.
-- If an element has the field but its value is not a string, the execution fails with `States.Runtime`
-  (`Invalid comparison between different data types`).
+- If the field of any element is a number, the execution fails with `States.Runtime`
+  (`Invalid comparison between different data types`), even when other elements match. `null`, a boolean, an object or an
+  array just does not match.
 
-These follow measurements of the real service (2026-12-22), except for two points that still differ: the real service
-gives the type error only when the value is a number (`null`, a boolean, an object or an array just does not match), and it
-fails with `States.Runtime` when the path before the filter breaks at a `null` or a string (`$.a.b[?(...)]` with `a` being
-`null`), while sfn-local returns `[]`.
+These follow measurements of the real service (2026-12-22). The shapes that were not measured are in
+[caveats.md](caveats.md).
 
 Every other filter (other operators, `&&` / `||`, numbers, wildcards, `..`, a path after the filter) is rejected when the
 definition is loaded. So are filters in `InputPath` and `OutputPath`, which the real service accepts. `Variable` and
