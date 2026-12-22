@@ -12,6 +12,8 @@
 //! 後ろの 2 つの `error` の名前は、本物の Step Functions の Lambda 統合が使う名前（AWS のドキュメント）に
 //! 合わせた。本物で同じ状況を作って測ってはいない。
 
+use std::collections::BTreeMap;
+
 use serde_json::Value;
 
 use super::Failure;
@@ -23,6 +25,8 @@ const EXECUTED_VERSION_HEADER: &str = "x-amz-executed-version";
 
 pub struct Lambda {
     endpoint: Option<String>,
+    /// 関数名の読み替え（定義の中の名前 → ローカルの名前）。
+    function_map: BTreeMap<String, String>,
     client: reqwest::Client,
 }
 
@@ -35,13 +39,17 @@ pub struct Invocation {
 }
 
 impl Lambda {
-    pub fn new(endpoint: Option<String>) -> Self {
+    pub fn new(endpoint: Option<String>, function_map: BTreeMap<String, String>) -> Self {
         let client = reqwest::Client::builder()
             // ホストやコンテナに注入された HTTP_PROXY を使わない（ローカルの Lambda にだけつなぐ）。
             .no_proxy()
             .build()
             .unwrap_or_default();
-        Self { endpoint, client }
+        Self {
+            endpoint,
+            function_map,
+            client,
+        }
     }
 
     /// `function` は関数名、関数の ARN、部分 ARN（`123456789012:function:name`）のどれでもよい。
@@ -59,6 +67,8 @@ impl Lambda {
             ));
         };
         let (name, qualifier) = function_name(function);
+        // 読み替えは 1 回だけ（読み替えた先の名前はもう引かない）。
+        let name = self.function_map.get(name).map_or(name, String::as_str);
         let mut url = format!(
             "{}{INVOKE_PATH}{name}/invocations",
             endpoint.trim_end_matches('/')
