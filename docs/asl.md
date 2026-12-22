@@ -13,6 +13,7 @@ failing halfway through an execution.
 | Templates | `Parameters`, `ResultSelector` with `.$` fields |
 | JSONPath | reference paths only: `$`, `$.a.b`, `$['a b']`, `$.a[0]`, and the context object `$$` |
 | JSONPath filter | `$.results[?(@.status=='failed')]`, only in `Parameters` and `ResultSelector`. See [Filters](#filters). |
+| Intrinsic functions | `States.JsonToString(<path>)` only, in templates, `ErrorPath` and `CausePath`. See [States.JsonToString](#statesjsontostring). |
 | Context object | `$$.Execution.{Id,Input,Name,RoleArn,StartTime}`, `$$.StateMachine.{Id,Name}`, `$$.State.{Name,EnteredTime,RetryCount}` |
 | Errors | `Retry` (`IntervalSeconds`, `MaxAttempts`, `BackoffRate`, `MaxDelaySeconds`), `Catch` (`ResultPath`), `States.ALL`, `States.TaskFailed` |
 | Timeouts | top-level `TimeoutSeconds` (the execution becomes `TIMED_OUT`), Task `TimeoutSeconds` (`States.Timeout`) |
@@ -50,6 +51,24 @@ If the `SecondsPath` value is missing, negative or not an integer (`1.0` is not 
 `Timestamp`, `TimestampPath`, and a `SecondsPath` into the context object (`$$`) are rejected when the definition is loaded.
 So are the fields a Wait state cannot have (`Parameters`, `ResultSelector`, `Result`, `ResultPath`, `Retry`, `Catch`).
 
+### Fail
+
+`Error` and `Cause` are fixed strings. `ErrorPath` and `CausePath` read them from the input of the state instead, with a
+reference path (which may use `$$`) or `States.JsonToString`, for example `"CausePath": "States.JsonToString($.failed)"`.
+
+- `Error` with `ErrorPath`, or `Cause` with `CausePath`, is rejected when the definition is loaded.
+- If the path does not resolve or its value is not a string, the execution fails with `States.Runtime`. If both paths are
+  wrong, the cause is about `ErrorPath`.
+- An empty string from `CausePath` gives `"cause": ""`; from `ErrorPath`, `DescribeExecution` has no `error`.
+
+### States.JsonToString
+
+`States.JsonToString($.a)` gives the value as JSON text: no spaces, keys in input order, and only `"`, `\` and control
+characters escaped. A string keeps its quotes. If the path does not resolve, the execution fails with `States.Runtime`.
+
+The argument must be one reference path. Filters, literals, several arguments, nested functions and every other intrinsic
+function are rejected when the definition is loaded.
+
 ### Filters
 
 A template field can select array elements with `[?(@.field=='value')]` at the end of a path, for example
@@ -86,8 +105,8 @@ Object keys keep the order of the input and the definition, in outputs and in wh
 
 ## Not supported yet
 
-`Parallel` and `Map` states; `Timestamp` / `TimestampPath` in `Wait`; `Choice` comparisons other than `StringEquals` and `IsPresent`; intrinsic functions (`States.Format` and friends); JSONata;
-`Assign`; `ErrorPath` / `CausePath` in `Fail`; JSONPath wildcards, functions (`length()`), `..` and filters other than [the one above](#filters); `HeartbeatSeconds` is ignored;
+`Parallel` and `Map` states; `Timestamp` / `TimestampPath` in `Wait`; `Choice` comparisons other than `StringEquals` and `IsPresent`; intrinsic functions other than [`States.JsonToString`](#statesjsontostring); JSONata;
+`Assign`; JSONPath wildcards, functions (`length()`), `..` and filters other than [the one above](#filters); `HeartbeatSeconds` is ignored;
 `JitterStrategy` is ignored.
 
 ## Task resources and Lambda

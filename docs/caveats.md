@@ -12,7 +12,8 @@ Known differences from the real Step Functions.
 - Messages inside `InvalidExecutionInput` and `InvalidDefinition` come from sfn-local's own parser and differ from the real ones.
 - Measured on the real service on 2026-12-22, with no plan to change sfn-local:
   - some numbers in outputs and causes are written differently: `1.0E21`, `100000000000000000000` and `0` (from `-0`) on the real
-    service are `1e+21`, `1e+20` and `-0.0` in sfn-local;
+    service are `1e+21`, `1e+20` and `-0.0` in sfn-local. `States.JsonToString` writes the same numbers, so its text differs too
+    (also `1.5E-7` and `1.5e-7`, and the real function keeps all the digits of `1.234567890123456789`);
   - for a rejected definition, the real service lists every error and writes positions as `Choices[0]`; sfn-local reports
     the first error and writes `Choices/0`;
   - `$$.State.RetryCount` does not exist in a `Pass` state on the real service, and `$$.Execution.RedriveCount` does not
@@ -32,7 +33,12 @@ Known differences from the real Step Functions.
   without spaces.
 - An index past the end of an array was measured only for `$.a[0]` on `[]` in `Parameters`. sfn-local also gives `null` for a
   non-empty array and in `ResultSelector`, and fails when the path goes on after that index (`$.a[0].b`) or is used in
-  `InputPath`, `OutputPath` or a `StringEquals` `Variable`.
+  `InputPath`, `OutputPath`, `ErrorPath`, `CausePath`, a `StringEquals` `Variable` or the argument of `States.JsonToString`.
 - Not measured: where a key that `ResultPath` overwrites ends up. sfn-local keeps it in place.
 - Not measured for `Wait`: the messages for having none or several of `Seconds`, `SecondsPath`, `Timestamp` and `TimestampPath`
   or a field it cannot have, whether `SecondsPath` may use `$$`, and combining `SecondsPath` with `InputPath`.
+- Not measured for `Fail` and `States.JsonToString`: the message for having both `Error` and `ErrorPath` (or `Cause` and
+  `CausePath`), a fixed `"Error": ""` (sfn-local returns `"error": ""`), spaces around the argument of the function (sfn-local
+  allows them), and whether the real service accepts a filter there.
+- Not measured: the request body when `Payload` of `lambda:invoke` is a string, for example from `States.JsonToString`. sfn-local
+  sends it as a JSON string, with quotes.
