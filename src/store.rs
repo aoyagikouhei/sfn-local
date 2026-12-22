@@ -43,6 +43,12 @@ pub enum Status {
     TimedOut {
         stop_ms: i64,
     },
+    /// StopExecution で止めた。`error`・`cause` は渡されたものだけ。
+    Aborted {
+        stop_ms: i64,
+        error: Option<String>,
+        cause: Option<String>,
+    },
 }
 
 impl Status {
@@ -53,6 +59,7 @@ impl Status {
             Status::Succeeded { .. } => "SUCCEEDED",
             Status::Failed { .. } => "FAILED",
             Status::TimedOut { .. } => "TIMED_OUT",
+            Status::Aborted { .. } => "ABORTED",
         }
     }
 
@@ -62,6 +69,7 @@ impl Status {
             Status::Running => None,
             Status::Succeeded { stop_ms, .. }
             | Status::Failed { stop_ms, .. }
+            | Status::Aborted { stop_ms, .. }
             | Status::TimedOut { stop_ms } => Some(*stop_ms),
         }
     }
@@ -154,13 +162,24 @@ impl Store {
         }
     }
 
-    /// 実行を終端状態にする。すでに終わっていれば何もしない。
-    pub fn finish(&self, arn: &str, status: Status) {
-        if let Some(execution) = self.lock().executions.get_mut(arn)
-            && execution.status == Status::Running
-        {
+    /// 実行を終端状態にする。すでに終わっていれば何もしない（先に決まった終わり方が残る）。
+    /// 残った方の終わった時刻を返す。実行が無ければ `None`。
+    ///
+    /// 実行の状態を変えるのはここだけ。自分で終わるときも StopExecution で止めるときも通る。
+    pub fn finish(&self, arn: &str, status: Status) -> Option<i64> {
+        let mut inner = self.lock();
+        let execution = inner.executions.get_mut(arn)?;
+        if execution.status == Status::Running {
             execution.status = status;
         }
+        execution.status.stop_ms()
+    }
+
+    pub fn is_running(&self, arn: &str) -> bool {
+        self.lock()
+            .executions
+            .get(arn)
+            .is_some_and(|execution| execution.status == Status::Running)
     }
 
     pub fn execution(&self, arn: &str) -> Option<Execution> {
@@ -231,6 +250,21 @@ mod tests {
         let (second, next) = page(&store, next, 1);
         assert_eq!(second, ["b"]);
         assert_eq!(page(&store, next, 1), (vec!["a".into()], None));
+    }
+
+    #[test]
+    fn 先に決まった終わり方だけが残る() {
+        let store = Store::default();
+        start(&store, "a", 5);
+        let aborted = Status::Aborted {
+            stop_ms: 7,
+            error: None,
+            cause: None,
+        };
+        assert_eq!(store.finish("a", aborted.clone()), Some(7));
+        assert_eq!(store.finish("a", Status::TimedOut { stop_ms: 9 }), Some(7));
+        assert_eq!(store.execution("a").unwrap().status, aborted);
+        assert_eq!(store.finish("none", aborted), None);
     }
 
     #[test]
