@@ -1,13 +1,11 @@
 //! Retry・Catch。Task と、ほかに Retry・Catch を持てるステートが共用する。
 
-use std::time::Duration;
-
 use serde_json::Value;
 
 use crate::asl::definition::State;
 use crate::asl::task::{Catcher, Retrier};
 
-use super::{Failure, RUNTIME, Terminal, apply_result_path};
+use super::{Failure, RUNTIME, Run, Terminal, apply_result_path};
 
 pub(super) const TIMEOUT: &str = "States.Timeout";
 
@@ -47,10 +45,10 @@ impl<'a> Retries<'a> {
     }
 
     /// 再試行するなら、間隔だけ待って `true` を返す。
-    pub(super) async fn wait(&mut self, failure: &Failure) -> bool {
+    pub(super) async fn wait(&mut self, run: &Run<'_>, failure: &Failure) -> bool {
         match retry_delay(self.retriers, &mut self.attempts, &failure.error) {
-            Some(delay) => {
-                tokio::time::sleep(delay).await;
+            Some(seconds) => {
+                run.sleep(seconds).await;
                 self.count += 1;
                 true
             }
@@ -75,8 +73,8 @@ pub(super) fn catch(
     }
 }
 
-/// 次の再試行までの待ち時間。再試行しないなら `None`。最初に一致した Retrier だけを見る（ASL の仕様）。
-fn retry_delay(retriers: &[Retrier], attempts: &mut [u64], error: &str) -> Option<Duration> {
+/// 次の再試行までの秒数（倍率を掛ける前）。再試行しないなら `None`。最初に一致した Retrier だけを見る（ASL の仕様）。
+fn retry_delay(retriers: &[Retrier], attempts: &mut [u64], error: &str) -> Option<f64> {
     let index = retriers
         .iter()
         .position(|retrier| matches_any(&retrier.error_equals, error))?;
@@ -86,11 +84,13 @@ fn retry_delay(retriers: &[Retrier], attempts: &mut [u64], error: &str) -> Optio
         return None;
     }
     attempts[index] += 1;
-    let mut seconds = retrier.interval_seconds as f64 * retrier.backoff_rate.powi(count as i32);
+    // 累乗はあふれて無限大になりうる。0 秒に掛けて NaN にならないよう、有限にとどめる。
+    let backoff = retrier.backoff_rate.powi(count as i32).min(f64::MAX);
+    let mut seconds = retrier.interval_seconds as f64 * backoff;
     if let Some(max) = retrier.max_delay_seconds {
         seconds = seconds.min(max as f64);
     }
-    Some(Duration::from_secs_f64(seconds))
+    Some(seconds)
 }
 
 fn find_catcher<'a>(catchers: &'a [Catcher], error: &str) -> Option<&'a Catcher> {
@@ -135,14 +135,17 @@ mod tests {
         let delays: Vec<_> =
             std::iter::from_fn(|| retry_delay(&retriers, &mut attempts, "Lambda.ServiceException"))
                 .collect();
-        assert_eq!(
-            delays,
-            [
-                Duration::from_secs(2),
-                Duration::from_secs(4),
-                Duration::from_secs(5)
-            ]
-        );
+        assert_eq!(delays, [2.0, 4.0, 5.0]);
+    }
+
+    #[test]
+    fn 累乗があふれても間隔は数のまま() {
+        for (interval, max_delay, expected) in
+            [(0, None, 0.0), (1, None, f64::MAX), (1, Some(5), 5.0)]
+        {
+            let retriers = [retrier(&["A"], interval, u64::MAX, 1e10, max_delay)];
+            assert_eq!(retry_delay(&retriers, &mut [100], "A"), Some(expected));
+        }
     }
 
     #[test]

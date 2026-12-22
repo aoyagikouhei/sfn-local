@@ -34,3 +34,5 @@
 - Reject several names in one bracket (`$['a','b']`) when loading instead of reading them as a single field name.
 - Match the real service (measured 2026-12-22): a Task that times out has no `cause` (a `Catch` receives `"Cause": ""`), and the `cause` of a failed `lambda:invoke` function is JSON without spaces.
 - Match the real messages for a `Wait` state with none or several of its four fields, or with a path of a measured wrong shape (`$$...`, `s`, `$.a[*]`).
+- Shorten (or lengthen) `Wait` and `Retry` delays with `SFN_LOCAL_WAIT_TIME_SCALE`; `TimeoutSeconds` is not scaled ([docs/configuration.md](docs/configuration.md#wait-time-scale)).
+- Fix an execution staying `RUNNING` forever, ignoring `TimeoutSeconds`, when the `BackoffRate` of a `Retry` grew the delay beyond what sfn-local could represent.

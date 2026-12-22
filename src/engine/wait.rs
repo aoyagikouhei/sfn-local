@@ -1,23 +1,21 @@
 //! Wait ステート。秒数を決めて待つ。
 
-use std::time::Duration;
-
 use serde_json::Value;
 
 use crate::asl::path::Path;
 use crate::asl::wait::Wait;
 
-use super::Failure;
+use super::{Failure, Run};
 
 /// Wait ステートが待つのはここだけ。
-pub(super) async fn run_wait(wait: &Wait, input: &Value) -> Result<(), Failure> {
+pub(super) async fn run_wait(run: &Run<'_>, wait: &Wait, input: &Value) -> Result<(), Failure> {
     let seconds = match wait {
         Wait::Seconds(seconds) => *seconds,
         Wait::SecondsPath { path, text } => {
             seconds_at(path, text, input).map_err(Failure::runtime)?
         }
     };
-    tokio::time::sleep(Duration::from_secs(seconds)).await;
+    run.sleep(seconds as f64).await;
     Ok(())
 }
 
