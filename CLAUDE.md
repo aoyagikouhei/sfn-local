@@ -24,21 +24,23 @@ CI（`.github/workflows/ci.yml`）は fmt・clippy・test。
 
 ## アーキテクチャ
 
+- `server.rs` — 公開の入口 `Server`（起動・停止）とルータの組み立て。`main.rs` も結合テストもここから起動する。
 - `handler.rs` — `POST /` の 1 本だけ。`X-Amz-Target: AWSStepFunctions.<Operation>` で振り分ける。SigV4 は検証しない。
 - `operation/` — オペレーションの本体（`state_machine.rs`・`execution.rs`）。まだ無いものは `mod.rs` のスタブが `NotImplemented` を返す。
 - `asl/` — 定義の読み込み（`definition.rs`）と JSONPath の部分集合・テンプレート（`path.rs`）。実行できない定義は読み込みで `UNSUPPORTED_BY_SFN_LOCAL:` として弾く。
-- `engine/` — 実行エンジン（`mod.rs`。実行ごとに 1 つの tokio タスクでステートをたどる）と Lambda の Invoke API の呼び出し（`lambda.rs`）。
+- `engine/` — 実行エンジン（`mod.rs`。実行ごとに 1 つの tokio タスクでステートをたどる）、走っている実行のタスクの持ち主（`executions.rs`）、Lambda の Invoke API の呼び出し（`lambda.rs`）。
 - `store.rs`（ステートマシンと実行をメモリに持つ）、`loader.rs`（起動時の `SFN_LOCAL_STATE_MACHINES_DIR` の読み込み）、`arn.rs`（ARN と名前の規則）、`error.rs`（`__type` の名前空間と文言）、`request.rs`／`response.rs`（awsJson1.0 の本文）、`time.rs`、`config.rs`。
 
 壊すと事故になる不変条件:
 
 - 実行できない定義は読み込み（起動時と CreateStateMachine）で弾き、実行の途中で「未対応」にしない。
 - `States.Runtime` は Retry・Catch で拾わない（ASL の仕様）。
+- 実行のタスクは `Executions` に持たせ、`tokio::spawn` で切り離さない（サーバが終わっても Lambda を呼び続けるため）。
 - エンジンは Lambda の応答の本文を、2xx でヘッダが無いときは覗かない（`{"error": ...}` を返しても成功のまま）。
 
 ## テスト
 
-結合テストは `tests/common/mod.rs` の `Harness`（本物の `sfn_local::router` を同じプロセスに立てる）と `FakeLambda`（偽の Invoke API。応答を関数で決め、呼び出しを記録する）を使う。
+結合テストは `tests/common/mod.rs` の `Harness`（本物の `sfn_local::Server` を同じプロセスに立てる）と `FakeLambda`（偽の Invoke API。応答を関数で決め、呼び出しを記録する）を使う。
 
 - `config.rs` のテストは本物の環境変数を触らない（テストが並列に走るため）。`Config::from_lookup` に環境変数を読むクロージャを渡して差し替える。
 - ユニットテストはインラインの `#[cfg(test)] mod tests` に置く。
