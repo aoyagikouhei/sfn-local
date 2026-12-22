@@ -45,6 +45,28 @@ pub enum Status {
     },
 }
 
+impl Status {
+    /// API での名前。
+    pub fn name(&self) -> &'static str {
+        match self {
+            Status::Running => "RUNNING",
+            Status::Succeeded { .. } => "SUCCEEDED",
+            Status::Failed { .. } => "FAILED",
+            Status::TimedOut { .. } => "TIMED_OUT",
+        }
+    }
+
+    /// 終わった時刻。RUNNING では無い。
+    pub fn stop_ms(&self) -> Option<i64> {
+        match self {
+            Status::Running => None,
+            Status::Succeeded { stop_ms, .. }
+            | Status::Failed { stop_ms, .. }
+            | Status::TimedOut { stop_ms } => Some(*stop_ms),
+        }
+    }
+}
+
 /// CreateStateMachine の結果。
 pub enum Created {
     New(StateMachine),
@@ -73,6 +95,10 @@ struct Inner {
     /// キーは ARN。一覧が名前順になるよう BTreeMap にする（本物の順序は未実測）。
     state_machines: BTreeMap<String, StateMachine>,
     executions: HashMap<String, Execution>,
+    /// 実行の ARN を受け付けた順に並べたもの（`executions` と同じ実行が入る）。添字が一覧の中での位置になる。
+    /// `start_ms` では並べない（同じミリ秒の実行の順が決まらず、時計が戻ると新しい実行が後ろに回る）。
+    /// 同じミリ秒の実行の、本物での順は未実測。
+    started: Vec<String>,
 }
 
 impl Store {
@@ -119,6 +145,7 @@ impl Store {
             }
             Some(_) => Started::Conflict,
             None => {
+                inner.started.push(execution.arn.clone());
                 inner
                     .executions
                     .insert(execution.arn.clone(), execution.clone());
@@ -138,5 +165,79 @@ impl Store {
 
     pub fn execution(&self, arn: &str) -> Option<Execution> {
         self.lock().executions.get(arn).cloned()
+    }
+
+    /// `keep` に合う実行を、新しく始まったものから `limit` 件まで `item` に変えて返す。`before` があれば、
+    /// その位置より前に始まったものだけを見る。続きがあれば、返した最後の実行の位置も返す。
+    pub fn executions<T>(
+        &self,
+        before: Option<usize>,
+        limit: usize,
+        keep: impl Fn(&Execution) -> bool,
+        item: impl Fn(&Execution) -> T,
+    ) -> (Vec<T>, Option<usize>) {
+        let inner = self.lock();
+        let mut matched = inner
+            .started
+            .iter()
+            .enumerate()
+            .take(before.unwrap_or(usize::MAX))
+            .rev()
+            .map(|(position, arn)| (position, &inner.executions[arn]))
+            .filter(|(_, execution)| keep(execution));
+
+        let mut items = Vec::new();
+        let mut last = None;
+        for (position, execution) in matched.by_ref().take(limit) {
+            items.push(item(execution));
+            last = Some(position);
+        }
+        (items, matched.next().and(last))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start(store: &Store, name: &str, start_ms: i64) {
+        let started = store.start_execution(Execution {
+            arn: name.into(),
+            state_machine_arn: "machine".into(),
+            name: name.into(),
+            input: "{}".into(),
+            start_ms,
+            status: Status::Running,
+        });
+        assert!(matches!(started, Started::New(_)));
+    }
+
+    fn page(store: &Store, before: Option<usize>, limit: usize) -> (Vec<String>, Option<usize>) {
+        store.executions(before, limit, |_| true, |execution| execution.name.clone())
+    }
+
+    #[test]
+    fn 同じミリ秒に始まった実行も_1_件ずつ重ならずに送れる() {
+        let store = Store::default();
+        for name in ["a", "b", "c"] {
+            start(&store, name, 5);
+        }
+
+        let (first, next) = page(&store, None, 1);
+        assert_eq!(first, ["c"]);
+        // ページの間に、同じミリ秒の実行が始まり、送った先の実行が終わっても、続きは変わらない。
+        start(&store, "d", 5);
+        store.finish("b", Status::TimedOut { stop_ms: 9 });
+        let (second, next) = page(&store, next, 1);
+        assert_eq!(second, ["b"]);
+        assert_eq!(page(&store, next, 1), (vec!["a".into()], None));
+    }
+
+    #[test]
+    fn 時計が戻っても後から始まったものが先に並ぶ() {
+        let store = Store::default();
+        start(&store, "first", 6);
+        start(&store, "second", 5);
+        assert_eq!(page(&store, None, 9).0, ["second", "first"]);
     }
 }

@@ -1,11 +1,13 @@
 //! オペレーションの本体。まだ無いものは `NotImplemented` を返す。
 
 mod execution;
+mod list_executions;
 mod state_machine;
 
 use axum::response::Response;
 
 pub(crate) use execution::{describe_execution, start_execution};
+pub(crate) use list_executions::list_executions;
 pub(crate) use state_machine::{create_state_machine, describe_state_machine, list_state_machines};
 
 use crate::handler::App;
@@ -37,6 +39,5 @@ stub_operations! {
     delete_state_machine => "DeleteStateMachine",
     start_sync_execution => "StartSyncExecution",
     stop_execution => "StopExecution",
-    list_executions => "ListExecutions",
     get_execution_history => "GetExecutionHistory",
 }

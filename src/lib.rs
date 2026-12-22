@@ -4,6 +4,7 @@
 mod arn;
 mod asl;
 pub mod config;
+mod constraint;
 mod engine;
 mod error;
 mod handler;

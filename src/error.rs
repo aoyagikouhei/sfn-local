@@ -13,6 +13,8 @@ use crate::response;
 const SWF: &str = "com.amazonaws.swf.service.v2.model";
 /// モデル制約の違反の名前空間（2026-09-07 実測）。
 const CORAL_VALIDATE: &str = "com.amazon.coral.validate";
+/// 型の誤りの名前空間。これだけはメッセージのキーが大文字の `Message` になる（2026-12-22 実測）。
+const CORAL_SERVICE: &str = "com.amazon.coral.service";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiError {
@@ -32,14 +34,16 @@ impl ApiError {
 
     /// 実測したのは `not-an-arn` への応答だけ（2026-09-07）。`arn:` で始まるが形が違う場合の文言は未実測。
     pub fn invalid_arn(arn: &str) -> Self {
-        Self::service(
-            "InvalidArn",
-            format!("Invalid Arn: 'Invalid ARN prefix: {arn}'"),
-        )
+        Self::invalid_arn_detail(&format!("Invalid ARN prefix: {arn}"))
+    }
+
+    /// `detail` は ARN のどこが違うか（2026-12-22 実測。`arn::check_arn` が決める）。
+    pub fn invalid_arn_detail(detail: &str) -> Self {
+        Self::service("InvalidArn", format!("Invalid Arn: '{detail}'"))
     }
 
     /// モデル制約の違反。件数を先頭に置き、複数なら `; ` で並べる（1 件の形は 2026-09-07 実測。
-    /// 複数件の形は Athena で実測した同じ枠組みの形に倣った）。
+    /// 2 件の形は 2026-12-22 実測）。
     pub fn validation(violations: &[String]) -> Self {
         let noun = if violations.len() == 1 {
             "error"
@@ -57,8 +61,26 @@ impl ApiError {
         }
     }
 
-    /// 本文が JSON として読めない・型が違う。Step Functions では未実測で、Athena で実測した同じ枠組みの形
-    /// （`__type` だけ）に倣った。
+    /// 件数の付かない `ValidationException`（モデル制約ではない引数の誤り。2026-12-22 実測）。
+    pub fn plain_validation(message: &str) -> Self {
+        Self {
+            namespace: Some(CORAL_VALIDATE),
+            code: "ValidationException",
+            message: Some(message.to_string()),
+        }
+    }
+
+    /// 項目の型が違う（2026-12-22 実測）。文言を測っていない型の組では `message` を `None` にする。
+    pub fn wrong_type(message: Option<&str>) -> Self {
+        Self {
+            namespace: Some(CORAL_SERVICE),
+            code: "SerializationException",
+            message: message.map(str::to_string),
+        }
+    }
+
+    /// 本文が JSON として読めない。Step Functions では未実測で、Athena で実測した同じ枠組みの形
+    /// （`__type` だけ）に倣った。`request::parse` を使うオペレーションは、型の誤りもこの形で返す。
     pub fn serialization() -> Self {
         Self {
             namespace: None,
@@ -72,6 +94,23 @@ impl ApiError {
             "StateMachineDoesNotExist",
             format!("State Machine Does Not Exist: '{arn}'"),
         )
+    }
+
+    /// EXPRESS のステートマシンを断る（2026-12-22 実測）。
+    pub fn state_machine_type_not_supported() -> Self {
+        Self::service(
+            "StateMachineTypeNotSupported",
+            "This operation is not supported by this type of state machine".into(),
+        )
+    }
+
+    pub fn resource_not_found(arn: &str) -> Self {
+        Self::service("ResourceNotFound", format!("Resource not found: '{arn}'"))
+    }
+
+    /// ListExecutions の文言。GetExecutionHistory では `Invalid Token` だけになる（2026-12-22 実測）。
+    pub fn invalid_token() -> Self {
+        Self::service("InvalidToken", "Invalid Token: 'Invalid token'".into())
     }
 
     /// 文言は未実測（AWS のドキュメントの形に倣った）。
@@ -121,7 +160,12 @@ impl ApiError {
             Some(namespace) => format!("{namespace}#{}", self.code),
             None => self.code.to_string(),
         };
-        response::error(&error_type, self.message)
+        let key = if self.namespace == Some(CORAL_SERVICE) {
+            "Message"
+        } else {
+            "message"
+        };
+        response::error_with_key(&error_type, key, self.message)
     }
 }
 

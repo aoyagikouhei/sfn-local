@@ -24,10 +24,15 @@ pub fn ok<T: Serialize>(body: &T) -> Response {
 
 /// `__type` と、あれば `message` の本文。メッセージのキーは小文字の `message`（2026-09-07 実測）。
 pub fn error(error_type: &str, message: Option<String>) -> Response {
+    error_with_key(error_type, "message", message)
+}
+
+/// メッセージのキーが `message` でないエラーもある（`ApiError` が決める）。
+pub fn error_with_key(error_type: &str, key: &str, message: Option<String>) -> Response {
     let mut body = Map::new();
     body.insert("__type".into(), Value::String(error_type.to_string()));
     if let Some(message) = message {
-        body.insert("message".into(), Value::String(message));
+        body.insert(key.into(), Value::String(message));
     }
     (
         StatusCode::BAD_REQUEST,
