@@ -21,12 +21,23 @@ Known differences from the real Step Functions.
     input string, while sfn-local always writes JSON without spaces;
   - the cause for an unresolved `InputPath` or `OutputPath` is `Invalid path '$.a' : No results for path: $['a']` on the real
     service and `Invalid path '$.a': No results` in sfn-local.
+- Measured on the real service on 2026-12-22 and still different in sfn-local:
+  - a [filter](asl.md#filters) fails with a type error only for numbers, and fails when the path before it breaks at a `null` or
+    a string;
+  - a Task that times out has no `cause`, and a `Catch` receives `"Cause": ""`; sfn-local uses `Task timed out.` for both;
+  - the cause of a failed `lambda:invoke` function is written without spaces; sfn-local keeps the text Lambda returned (which is
+    what the real service does for a function ARN in `Resource`);
+  - `DescribeExecution` checks the ARN more closely: `InvalidArn` says what is wrong (`Resource type not valid in this context:
+    stateMachine`), and is also returned for another service, another region or a missing execution name, where sfn-local answers
+    `ExecutionDoesNotExist`. An empty or too long ARN is a `ValidationException`. This was measured with `GetExecutionHistory`
+    and `StopExecution`;
+  - a field of the wrong type returns `com.amazon.coral.service#SerializationException` with a `Message`;
+  - the messages for a `Wait` state with none or several of its four fields, or with a path that is not a reference path.
 - There is no 25,000-event limit on an execution, so a loop that never ends runs forever unless the definition has `TimeoutSeconds`.
 - Not measured on the real service, so sfn-local follows the documentation or the same protocol elsewhere:
-  `CreateStateMachine` validation order and messages, `SerializationException` for unreadable bodies,
+  `CreateStateMachine` validation order and messages, `SerializationException` for a body that is not JSON,
   `UnknownOperationException`, the Lambda error names for non-function failures (`Lambda.ServiceException`,
-  `Lambda.SdkClientException`), not applying `OutputPath` when a `Catch` transitions,
-  and which elements make a [JSONPath filter](asl.md#filters) fail with a type error.
+  `Lambda.SdkClientException`), and not applying `OutputPath` when a `Catch` transitions.
 - The `cause` of `States.Runtime` has no `An error occurred while executing the state '<name>' (entered at the event id #<n>).`
   prefix ([#28](https://github.com/aoyagikouhei/sfn-local/issues/28)). Where it prints the input or a value from it, it does so
   without spaces.
@@ -34,5 +45,4 @@ Known differences from the real Step Functions.
   non-empty array and in `ResultSelector`, and fails when the path goes on after that index (`$.a[0].b`) or is used in
   `InputPath`, `OutputPath` or a `StringEquals` `Variable`.
 - Not measured: where a key that `ResultPath` overwrites ends up. sfn-local keeps it in place.
-- Not measured for `Wait`: the messages for having none or several of `Seconds`, `SecondsPath`, `Timestamp` and `TimestampPath`
-  or a field it cannot have, whether `SecondsPath` may use `$$`, and combining `SecondsPath` with `InputPath`.
+- Not measured for `Wait`: combining `SecondsPath` with `InputPath`.
