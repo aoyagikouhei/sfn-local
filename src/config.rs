@@ -10,6 +10,7 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 pub const DEFAULT_ACCOUNT_ID: &str = "123456789012";
 
 const FUNCTION_MAP_KEY: &str = "SFN_LOCAL_LAMBDA_FUNCTION_MAP";
+const WAIT_TIME_SCALE_KEY: &str = "SFN_LOCAL_WAIT_TIME_SCALE";
 
 /// sfn-local の設定。バイナリは環境変数から読む（[`Config::from_env`]）。
 ///
@@ -32,6 +33,8 @@ pub struct Config {
     /// Lambda の関数名の読み替え（定義の中の名前 → ローカルのランタイムが登録した名前）。
     /// 名前は ARN や修飾子を除いた関数名。無い名前はそのまま呼ぶ。
     pub lambda_function_map: BTreeMap<String, String>,
+    /// Wait の秒数と Retry の間隔に掛ける倍率。0 より大きい有限の数。`TimeoutSeconds` には掛けない。
+    pub wait_time_scale: f64,
 }
 
 impl Default for Config {
@@ -44,6 +47,7 @@ impl Default for Config {
             state_machines_dir: None,
             lambda_endpoint: None,
             lambda_function_map: BTreeMap::new(),
+            wait_time_scale: 1.0,
         }
     }
 }
@@ -70,6 +74,12 @@ impl Config {
             lambda_function_map: match non_empty(FUNCTION_MAP_KEY)? {
                 Some(text) => parse_function_map(&text)?,
                 None => default.lambda_function_map,
+            },
+            wait_time_scale: match non_empty(WAIT_TIME_SCALE_KEY)? {
+                Some(text) => text
+                    .parse()
+                    .map_err(|_| invalid_wait_time_scale(&format!("{text:?}")))?,
+                None => default.wait_time_scale,
             },
         };
         config.validate()?;
@@ -99,8 +109,16 @@ impl Config {
                 ));
             }
         }
+        let scale = self.wait_time_scale;
+        if !(scale.is_finite() && scale > 0.0) {
+            return Err(invalid_wait_time_scale(&scale.to_string()));
+        }
         Ok(())
     }
+}
+
+fn invalid_wait_time_scale(value: &str) -> String {
+    format!("{WAIT_TIME_SCALE_KEY}: 0 より大きい有限の数を書いてください: {value}")
 }
 
 /// `<定義の中の名前>=<ローカルの名前>` のカンマ区切り。名前の形は [`Config::validate`] が確かめる。
@@ -150,6 +168,7 @@ mod tests {
         assert_eq!(config.state_machines_dir, None);
         assert_eq!(config.lambda_endpoint, None);
         assert!(config.lambda_function_map.is_empty());
+        assert_eq!(config.wait_time_scale, 1.0);
     }
 
     #[test]
@@ -164,6 +183,7 @@ mod tests {
                 "SFN_LOCAL_LAMBDA_FUNCTION_MAP",
                 "prod-worker=worker,Prod_2=worker",
             ),
+            ("SFN_LOCAL_WAIT_TIME_SCALE", "0.01"),
         ]))
         .unwrap();
         assert_eq!(config.bind_address, "127.0.0.1:9000");
@@ -184,6 +204,7 @@ mod tests {
                 ("prod-worker".to_string(), "worker".to_string()),
             ])
         );
+        assert_eq!(config.wait_time_scale, 0.01);
     }
 
     #[test]
@@ -230,6 +251,31 @@ mod tests {
                 .unwrap_or_else(|| panic!("{value:?} が通った"));
             assert_eq!(error, format!("SFN_LOCAL_LAMBDA_FUNCTION_MAP: {expected}"));
         }
+    }
+
+    #[test]
+    fn 待ち時間の倍率は_0_より大きい有限の数だけ() {
+        let message = "SFN_LOCAL_WAIT_TIME_SCALE: 0 より大きい有限の数を書いてください";
+        for (value, shown) in [
+            ("abc", "\"abc\""),
+            ("0.1x", "\"0.1x\""),
+            ("0", "0"),
+            ("-1", "-1"),
+            ("inf", "inf"),
+            ("nan", "NaN"),
+        ] {
+            let error = Config::from_lookup(lookup(&[("SFN_LOCAL_WAIT_TIME_SCALE", value)]))
+                .err()
+                .unwrap_or_else(|| panic!("{value:?} が通った"));
+            assert_eq!(error, format!("{message}: {shown}"));
+        }
+
+        // コードで組んだ設定も、起動のときに確かめる。
+        let config = Config {
+            wait_time_scale: 0.0,
+            ..Config::default()
+        };
+        assert_eq!(config.validate().unwrap_err(), format!("{message}: 0"));
     }
 
     #[test]

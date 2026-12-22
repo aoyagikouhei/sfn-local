@@ -66,6 +66,7 @@ pub fn spawn(
     lambda: Arc<Lambda>,
     state_machine: StateMachine,
     execution: Execution,
+    wait_time_scale: f64,
 ) {
     let arn = execution.arn.clone();
     executions.spawn(arn, async move {
@@ -73,17 +74,23 @@ pub fn spawn(
         if !store.is_running(&execution.arn) {
             return;
         }
-        let status = run(&lambda, &state_machine, &execution).await;
+        let status = run(&lambda, &state_machine, &execution, wait_time_scale).await;
         store.finish(&execution.arn, status);
     });
 }
 
-async fn run(lambda: &Lambda, state_machine: &StateMachine, execution: &Execution) -> Status {
+async fn run(
+    lambda: &Lambda,
+    state_machine: &StateMachine,
+    execution: &Execution,
+    wait_time_scale: f64,
+) -> Status {
     let definition = &state_machine.definition;
     let input: Value = serde_json::from_str(&execution.input).unwrap_or(Value::Null);
     let run = Run {
         lambda,
         context: Context::new(state_machine, execution, input.clone()),
+        wait_time_scale,
     };
     let walk = walk(&run, &definition.flow, input);
 
@@ -135,6 +142,19 @@ impl From<Failure> for Terminal {
 struct Run<'a> {
     lambda: &'a Lambda,
     context: Context<'a>,
+    wait_time_scale: f64,
+}
+
+impl Run<'_> {
+    /// Wait の秒数と Retry の間隔だけ待つ。倍率を掛けるのはここだけで、`TimeoutSeconds` は通さない。
+    async fn sleep(&self, seconds: f64) {
+        tokio::time::sleep(scaled(seconds, self.wait_time_scale)).await;
+    }
+}
+
+/// 倍率を掛けた長さ。`Duration` に収まらなければ、終わらない待ちとして扱う。
+fn scaled(seconds: f64, scale: f64) -> Duration {
+    Duration::try_from_secs_f64(seconds * scale).unwrap_or(Duration::MAX)
 }
 
 async fn walk(run: &Run<'_>, flow: &Flow, mut input: Value) -> Result<Value, Terminal> {
@@ -156,7 +176,7 @@ async fn walk(run: &Run<'_>, flow: &Flow, mut input: Value) -> Result<Value, Ter
             }
             StateKind::Wait(wait) => {
                 let effective = input_of(state, &input, &object)?;
-                run_wait(wait, &effective).await?;
+                run_wait(run, wait, &effective).await?;
                 (output_of(state, effective, &object)?, state.next.clone())
             }
             StateKind::Choice(choice) => {
@@ -292,7 +312,14 @@ mod tests {
 
         let executions = Executions::default();
         let lambda = Arc::new(Lambda::new(None, BTreeMap::new()));
-        spawn(&executions, store.clone(), lambda, state_machine, execution);
+        spawn(
+            &executions,
+            store.clone(),
+            lambda,
+            state_machine,
+            execution,
+            1.0,
+        );
 
         // タスクが終わると、持っていた Store を手放す。
         tokio::time::timeout(Duration::from_secs(5), async {
