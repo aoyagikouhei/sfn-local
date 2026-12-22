@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value};
 
-use super::definition::{optional_u64, required_str, result_path, schema, template, unsupported};
+use super::fields::{optional_u64, required_str, result_path, schema, template, unsupported};
 use super::path::Path;
 
 /// Task の既定のタイムアウト（ASL の仕様の既定値）。
