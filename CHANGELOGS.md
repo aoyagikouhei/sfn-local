@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Document how to call a `cargo lambda watch` function in parallel, and why your own fake Lambda can respond about 40 ms late ([docs/configuration.md](docs/configuration.md#local-lambda-endpoint)).
 - Log what executions do (start and end, states, Lambda calls, retries, catches, failed Map children) to stderr, one line each. On by default in the binary and the Docker image; turn it off with `SFN_LOCAL_LOG=off` ([docs/configuration.md](docs/configuration.md#execution-log)).
 - With an embedded `Server`, the log is off unless `Config::log` is set. The failure of a child of a `DISTRIBUTED` Map, always written to stderr before, is now part of this log as `MapChildFailed` ([docs/embedding.md](docs/embedding.md#config)).
 

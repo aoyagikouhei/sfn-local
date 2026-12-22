@@ -52,6 +52,34 @@ SFN_LOCAL_WAIT_TIME_SCALE=0.01   # a 300-second Wait takes 3 seconds
 
 To use ARNs that match another environment, set the region and account ID to the values in those ARNs.
 
+## Local Lambda endpoint
+
+These are properties of the endpoint behind `SFN_LOCAL_LAMBDA_ENDPOINT`, but they can look like problems in sfn-local.
+
+### Parallel calls with `cargo lambda watch`
+
+By default `cargo lambda watch` handles the calls to one function one at a time. To call a function in parallel from a `Map`, set
+`--concurrency` to at least the `MaxConcurrency` of the definition:
+
+```bash
+cargo lambda watch --concurrency 5   # for a Map with "MaxConcurrency": 5
+```
+
+- Measured on 2026-12-23 with cargo-lambda 1.9.2, sending 5 calls at once to a function that takes 3 seconds (one run each):
+  by default they finished after 3.0, 6.0, 9.0, 12.0 and 15.0 seconds; with `--concurrency 5` all of them took 3.0 to 3.3 seconds.
+- The limit is per function: different functions run in parallel even by default.
+- With `--concurrency 5`, 5 processes of the function are started.
+- What happens to calls above the limit was not measured.
+
+### A delay of about 40 ms with your own fake Lambda
+
+If a fake Lambda endpoint of your own writes the response headers and the body separately, a call is sometimes delayed by
+about 40 to 60 ms. Write them in one call to avoid it.
+
+- Measured on 2026-12-23 with sfn-local 0.1.0 and Python's `http.server`, running the same scenario 3 times each way: calling
+  `wfile.write()` after `end_headers()` added 0.04 to 0.06 seconds to the measured intervals, and writing everything together did not.
+- The likely cause is Nagle's algorithm combined with delayed ACK (the packets were not inspected).
+
 ## Execution log
 
 sfn-local writes one line to stderr for each thing that happens in an execution. Set `SFN_LOCAL_LOG=off` to stop it.
