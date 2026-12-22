@@ -53,6 +53,11 @@ async fn runs_my_state_machine() {
 - `stop().await` closes the listener and its connections, aborts running executions, and waits until they are gone.
   Dropping the `Server` does the same without waiting. A Lambda invocation that has already been sent is not cancelled
   on the Lambda side.
+- `stop()` still answers a request it is receiving, for up to 1 second. After that it closes the remaining connections
+  without a response: clients that never finish sending a request or never read the response, and requests that take
+  longer than that to process. The limit is an estimate (a local request normally takes milliseconds) and is not
+  configurable. It applies after dropping the `Server` too, so running executions can go on for up to 1 second if such a
+  connection is open.
 - Each `Server` has its own state machines and executions.
 
 sfn-local enables the `preserve_order` feature of `serde_json`. Cargo unifies features, so `serde_json::Value` in your

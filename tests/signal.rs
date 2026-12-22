@@ -135,7 +135,7 @@ async fn 実行やリクエストが途中でも待たずに終わる() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(lambda.calls().len(), 1, "Lambda を待っている");
-    // ヘッダを送りきらないクライアント。接続が閉じるのを待つ止め方だと、ここで終われなくなる。
+    // ヘッダを送りきらないクライアント。接続が閉じるのを待つ止め方だと、ここで待たされる。
     let mut half = TcpStream::connect(&binary.address).expect("つながる");
     half.write_all(b"POST / HTTP/1.1\r\n").expect("送れる");
 
