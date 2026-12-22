@@ -84,9 +84,10 @@ A template field can select array elements with `[?(@.field=='value')]` at the e
 - If an element has the field but its value is not a string, the execution fails with `States.Runtime`
   (`Invalid comparison between different data types`).
 
-These follow a measurement of the real service (2026-12-22), except for these guesses: the type error was
-measured only with an array mixing several kinds of elements, so which of them caused it is an assumption; a number or a
-boolean before the filter, and a path that breaks before its last field, were not measured.
+These follow measurements of the real service (2026-12-22), except for two points that still differ: the real service
+gives the type error only when the value is a number (`null`, a boolean, an object or an array just does not match), and it
+fails with `States.Runtime` when the path before the filter breaks at a `null` or a string (`$.a.b[?(...)]` with `a` being
+`null`), while sfn-local returns `[]`.
 
 Every other filter (other operators, `&&` / `||`, numbers, wildcards, `..`, a path after the filter) is rejected when the
 definition is loaded. So are filters in `InputPath` and `OutputPath`, which the real service accepts. `Variable` and
