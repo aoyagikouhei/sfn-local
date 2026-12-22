@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value};
 
-use super::definition::{optional_str, prefix, schema};
+use super::fields::{optional_str, prefix, schema};
 use super::intrinsic::JsonToString;
 use super::path::{Path, not_found};
 

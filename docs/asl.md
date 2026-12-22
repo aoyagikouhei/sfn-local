@@ -8,13 +8,13 @@ failing halfway through an execution.
 
 | Feature | Notes |
 |---|---|
-| States | `Task`, `Choice`, `Wait`, `Pass`, `Succeed`, `Fail` |
+| States | `Task`, `Choice`, `Wait`, `Map` (`DISTRIBUTED` only, see [Map](#map)), `Pass`, `Succeed`, `Fail` |
 | Paths | `InputPath`, `OutputPath`, `ResultPath`, including `null` |
-| Templates | `Parameters`, `ResultSelector` with `.$` fields |
+| Templates | `Parameters`, `ResultSelector`, `ItemSelector` with `.$` fields |
 | JSONPath | reference paths only: `$`, `$.a.b`, `$['a b']`, `$.a[0]`, and the context object `$$`. Several names in one bracket (`$['a','b']`) are rejected |
-| JSONPath filter | `$.results[?(@.status=='failed')]`, only in `Parameters` and `ResultSelector`. See [Filters](#filters). |
+| JSONPath filter | `$.results[?(@.status=='failed')]`, only in `Parameters`, `ResultSelector` and `ItemSelector`. See [Filters](#filters). |
 | Intrinsic functions | `States.JsonToString(<path>)` only, in templates, `ErrorPath` and `CausePath`. See [States.JsonToString](#statesjsontostring). |
-| Context object | `$$.Execution.{Id,Input,Name,RoleArn,StartTime}`, `$$.StateMachine.{Id,Name}`, `$$.State.{Name,EnteredTime,RetryCount}` |
+| Context object | `$$.Execution.{Id,Input,Name,RoleArn,StartTime}`, `$$.StateMachine.{Id,Name}`, `$$.State.{Name,EnteredTime,RetryCount}`, and `$$.Map.Item.{Index,Value,Source}` in `ItemSelector` |
 | Errors | `Retry` (`IntervalSeconds`, `MaxAttempts`, `BackoffRate`, `MaxDelaySeconds`), `Catch` (`ResultPath`), `States.ALL`, `States.TaskFailed` |
 | Timeouts | top-level `TimeoutSeconds` (the execution becomes `TIMED_OUT`), Task `TimeoutSeconds` (`States.Timeout`) |
 
@@ -50,6 +50,33 @@ If the `SecondsPath` value is missing, negative or not an integer (`1.0` is not 
 
 `Timestamp`, `TimestampPath`, and a `SecondsPath` into the context object (`$$`) are rejected when the definition is loaded.
 So are the fields a Wait state cannot have (`Parameters`, `ResultSelector`, `Result`, `ResultPath`, `Retry`, `Catch`).
+
+### Map
+
+A Map state runs its `ItemProcessor` once per item. Only `"ProcessorConfig": {"Mode": "DISTRIBUTED", "ExecutionType": "STANDARD"}`
+is supported.
+
+| Field | Notes |
+|---|---|
+| `ItemsPath` | a reference path to an array, read after `InputPath`; `$` if omitted. An object becomes an array of `{"Key", "Value"}`. |
+| `ItemSelector` | a template for the input of each child, which is the item itself if omitted. `$` is the input of the Map state, and `$$` has the parent execution and `$$.Map.Item.{Index,Value,Source}`. |
+| `MaxConcurrency` | how many children run at once. `0` or omitted means no limit (10,000 on the real service). |
+| `ResultSelector`, `ResultPath`, `OutputPath` | applied to the array of child outputs, which is in the order of the items. |
+| `Retry`, `Catch` | as in a Task state. A retry runs all the children again. |
+
+- Each child is an execution of its own: inside it, `$$.Execution` and `$$.StateMachine.Id` are those of the child, and there is
+  no `$$.Map`. It is not visible through the API, though: `DescribeExecution` does not find it.
+- If a child fails, for any reason, the other children stop at once and the Map state fails with
+  `States.ExceedToleratedFailureThreshold`. As on the real service, the error of the child is not in the result. sfn-local
+  writes it to stderr: `sfn-local: child 0 of the Map state 'M' failed: <error>: <cause>`.
+- If `ItemsPath` does not resolve, the execution fails with `States.ReferencePathConflict`. If its value is neither an array nor an
+  object, it fails with `States.Runtime`. `Catch` does not match either of them.
+- The top-level `TimeoutSeconds` stops the children too.
+- State names must be unique in the whole definition, including inside `ItemProcessor`.
+
+These are rejected when the definition is loaded: `INLINE` mode (also when `Mode` is omitted), `EXPRESS` children, `ItemReader`,
+`ItemBatcher`, `ResultWriter`, `Label`, `MaxConcurrencyPath`, `ToleratedFailureCount` and `ToleratedFailurePercentage` (and their
+`...Path` forms), the older `Iterator` and `Parameters`, and any unknown field.
 
 ### Fail
 
@@ -97,7 +124,7 @@ definition is loaded. So are filters in `InputPath` and `OutputPath`, which the 
 
 A path that does not resolve at runtime fails the execution with `States.Runtime`, which `Retry` and `Catch` do not match.
 
-One exception: in `Parameters` and `ResultSelector`, a path ending with an index past the end of an array (`$.a[0]` when `a`
+One exception: in `Parameters`, `ResultSelector` and `ItemSelector`, a path ending with an index past the end of an array (`$.a[0]` when `a`
 is `[]`) gives `null`. If `a` is not an array, it is still an error.
 
 ### Key order
@@ -106,7 +133,7 @@ Object keys keep the order of the input and the definition, in outputs and in wh
 
 ## Not supported yet
 
-`Parallel` and `Map` states; `Timestamp` / `TimestampPath` in `Wait`; `Choice` comparisons other than `StringEquals` and `IsPresent`; intrinsic functions other than [`States.JsonToString`](#statesjsontostring); JSONata;
+`Parallel` states; `Map` states in `INLINE` mode or with [the fields above](#map); `Timestamp` / `TimestampPath` in `Wait`; `Choice` comparisons other than `StringEquals` and `IsPresent`; intrinsic functions other than [`States.JsonToString`](#statesjsontostring); JSONata;
 `Assign`; JSONPath wildcards, functions (`length()`), `..` and filters other than [the one above](#filters); `HeartbeatSeconds` is ignored;
 `JitterStrategy` is ignored.
 
