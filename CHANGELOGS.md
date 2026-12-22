@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Document how to call a `cargo lambda watch` function in parallel, and why your own fake Lambda can respond about 40 ms late ([docs/configuration.md](docs/configuration.md#local-lambda-endpoint)).
+
 ## [0.1.0] - 2026-12-23
 
 - Add the server skeleton: `POST /` dispatch by `X-Amz-Target` ([docs/api.md](docs/api.md)).
