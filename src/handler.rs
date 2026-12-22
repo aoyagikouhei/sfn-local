@@ -9,6 +9,7 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 
 use crate::config::Config;
+use crate::engine::executions::Executions;
 use crate::engine::lambda::Lambda;
 use crate::operation;
 use crate::response::bare_error;
@@ -21,6 +22,7 @@ pub struct App {
     pub config: Arc<Config>,
     pub store: Arc<Store>,
     pub lambda: Arc<Lambda>,
+    pub executions: Arc<Executions>,
 }
 
 /// ヘッダが無い・前置き `AWSStepFunctions.` が無い・名前が違うときは `UnknownOperationException` の 400。
@@ -39,7 +41,7 @@ pub(crate) async fn dispatch(State(app): State<App>, headers: HeaderMap, body: B
         "StartExecution" => operation::start_execution(&app, &body),
         "StartSyncExecution" => operation::start_sync_execution(&app, &body),
         "DescribeExecution" => operation::describe_execution(&app, &body),
-        "StopExecution" => operation::stop_execution(&app, &body),
+        "StopExecution" => operation::stop_execution(&app, &body).await,
         "ListExecutions" => operation::list_executions(&app, &body),
         "GetExecutionHistory" => operation::get_execution_history(&app, &body),
         _ => unknown_operation(),

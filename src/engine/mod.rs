@@ -1,23 +1,40 @@
-//! 実行エンジン。ステートを順にたどり、Task で Lambda を呼ぶ。実行ごとに 1 つの tokio タスクで動く。
+//! 実行エンジン。ステートを順にたどり、Task で Lambda を呼ぶ。実行ごとに 1 つの tokio タスクで動く。Task ステートの実行は `task`、Wait ステートは `wait`、Map ステートは `map`、
+//! Retry・Catch は `retry`、コンテキストオブジェクトは `context`、履歴の中での現在地は `trail`。
 
+mod context;
+pub mod executions;
 pub mod lambda;
+mod map;
+mod retry;
+mod task;
+mod trail;
+mod wait;
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::asl::definition::{Catcher, Definition, Resource, Retrier, State, StateKind, Task};
+use crate::asl::definition::{Flow, State, StateKind};
 use crate::asl::path::{Path, render_template};
+use crate::history::Body;
 use crate::store::{Execution, StateMachine, Status, Store};
-use crate::time::{iso8601, now_millis};
+use crate::time::now_millis;
 
+use self::context::Context;
+use self::executions::Executions;
 use self::lambda::Lambda;
+use self::map::run_map;
+use self::retry::TIMEOUT;
+use self::task::run_task;
+use self::trail::Trail;
+use self::wait::run_wait;
 
 /// ステートの失敗（`Error` と `Cause`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
     pub error: String,
+    /// `None` は、Task の時間切れと、INLINE の Map の子の `Cause` の無い Fail。
     pub cause: Option<String>,
 }
 
@@ -33,45 +50,105 @@ impl Failure {
         }
     }
 
-    /// Retry・Catch では拾えず、実行ごと失敗させるエラー（ASL の仕様）。
-    fn runtime(cause: String) -> Self {
-        Self::with_cause(RUNTIME, cause)
-    }
-
-    /// Catch が ResultPath に渡すエラーの object。
+    /// Catch が ResultPath に渡すエラーの object。`cause` が無ければ、Task の時間切れは空文字列、Fail は `null`。
+    /// `Error` の無い Fail（`error` が空）も `null`（どちらも 2026-12-22 実測。Fail は Parallel の Catch で測った）。
     fn to_output(&self) -> Value {
-        let mut output = json!({ "Error": self.error });
-        if let Some(cause) = &self.cause {
-            output["Cause"] = Value::String(cause.clone());
-        }
-        output
+        let error = Some(&self.error).filter(|error| !error.is_empty());
+        let cause = match &self.cause {
+            None if self.error == TIMEOUT => Some(""),
+            cause => cause.as_deref(),
+        };
+        json!({ "Error": error, "Cause": cause })
     }
 }
 
 const RUNTIME: &str = "States.Runtime";
-const TIMEOUT: &str = "States.Timeout";
+
+/// エンジンが作る `States.Runtime`。中身は、前置きを付ける前の `Cause`。Retry・Catch では拾えず、実行ごと失敗させる（ASL の仕様）。
+///
+/// `Failure` と型を分けて、Fail の `Error` や関数の `errorType` が同じ名前を名乗ったものと区別する（そちらに前置きは付けない）。
+struct RuntimeError(String);
+
+/// ステートが実行を失敗させる理由。`walk` が `Terminal` に変える。
+enum Halt {
+    Runtime(RuntimeError),
+    Failed(Terminal),
+}
+
+impl Halt {
+    /// `States.Runtime` の `Cause` に、ステートの名前と、入ったイベントの `id` の前置きを付ける（2026-12-22 実測）。
+    ///
+    /// 実測で付いたのは InputPath・OutputPath・Parameters・Choice・SecondsPath・ErrorPath・CausePath のエラー、付かなかったのは
+    /// Map の ItemsPath のエラー（ここを通さない）。ResultSelector・ResultPath（Catch のものも）・ItemSelector・文字列でない
+    /// FunctionName は未実測で、付く方とみなした。
+    ///
+    /// `entered` は、履歴の無い DISTRIBUTED の Map の子では `None`。本物の番号が分からないので、番号の部分ごと省く（stderr にだけ出る）。
+    fn locate(self, name: &str, entered: Option<u64>) -> Terminal {
+        match self {
+            Self::Failed(terminal) => terminal,
+            Self::Runtime(RuntimeError(cause)) => {
+                let entered = entered
+                    .map(|id| format!(" (entered at the event id #{id})"))
+                    .unwrap_or_default();
+                Terminal::Failed {
+                    error: Some(RUNTIME.into()),
+                    cause: Some(format!(
+                        "An error occurred while executing the state '{name}'{entered}. {cause}"
+                    )),
+                }
+            }
+        }
+    }
+}
+
+impl From<RuntimeError> for Halt {
+    fn from(error: RuntimeError) -> Self {
+        Self::Runtime(error)
+    }
+}
+
+impl From<Failure> for Halt {
+    fn from(failure: Failure) -> Self {
+        Self::Failed(failure.into())
+    }
+}
 
 /// 実行を始める。StartExecution の応答は待たずに返す。
 pub fn spawn(
+    executions: &Executions,
     store: Arc<Store>,
     lambda: Arc<Lambda>,
     state_machine: StateMachine,
     execution: Execution,
+    wait_time_scale: f64,
 ) {
-    tokio::spawn(async move {
-        let status = run(&lambda, &state_machine, &execution).await;
+    let arn = execution.arn.clone();
+    executions.spawn(arn, async move {
+        // StartExecution が実行を Store に入れてからここまでの間に止められていたら、何も動かさない。
+        if !store.is_running(&execution.arn) {
+            return;
+        }
+        let status = run(&store, &lambda, &state_machine, &execution, wait_time_scale).await;
         store.finish(&execution.arn, status);
     });
 }
 
-async fn run(lambda: &Lambda, state_machine: &StateMachine, execution: &Execution) -> Status {
+async fn run(
+    store: &Store,
+    lambda: &Lambda,
+    state_machine: &StateMachine,
+    execution: &Execution,
+    wait_time_scale: f64,
+) -> Status {
     let definition = &state_machine.definition;
     let input: Value = serde_json::from_str(&execution.input).unwrap_or(Value::Null);
-    let context = Context {
-        state_machine,
-        execution,
+    let run = Run {
+        lambda,
+        context: Context::new(state_machine, execution, input.clone()),
+        wait_time_scale,
     };
-    let walk = walk(lambda, definition, &context, input);
+    let mut trail = Trail::new(store, &execution.arn);
+    let walk = walk(&run, &mut trail, &definition.flow, input);
 
     let result = match definition.timeout_seconds {
         Some(seconds) => match tokio::time::timeout(Duration::from_secs(seconds), walk).await {
@@ -117,77 +194,43 @@ impl From<Failure> for Terminal {
     }
 }
 
-struct Context<'a> {
-    state_machine: &'a StateMachine,
-    execution: &'a Execution,
+/// 1 つの実行の中で変わらないもの。ステートをたどる関数はこれを受け取る。
+struct Run<'a> {
+    lambda: &'a Lambda,
+    context: Context<'a>,
+    wait_time_scale: f64,
 }
 
-impl Context<'_> {
-    /// コンテキストオブジェクト（`$$`）。
-    fn object(&self, state_name: &str, entered_ms: i64, retry_count: u64) -> Value {
-        json!({
-            "Execution": {
-                "Id": self.execution.arn,
-                "Input": serde_json::from_str::<Value>(&self.execution.input).unwrap_or(Value::Null),
-                "Name": self.execution.name,
-                "RoleArn": self.state_machine.role_arn,
-                "StartTime": iso8601(self.execution.start_ms),
-            },
-            "StateMachine": {
-                "Id": self.state_machine.arn,
-                "Name": self.state_machine.name,
-            },
-            "State": {
-                "Name": state_name,
-                "EnteredTime": iso8601(entered_ms),
-                "RetryCount": retry_count,
-            },
-        })
+impl Run<'_> {
+    /// Wait の秒数と Retry の間隔だけ待つ。倍率を掛けるのはここだけで、`TimeoutSeconds` は通さない。
+    async fn sleep(&self, seconds: f64) {
+        tokio::time::sleep(scaled(seconds, self.wait_time_scale)).await;
     }
 }
 
+/// 倍率を掛けた長さ。`Duration` に収まらなければ、終わらない待ちとして扱う。
+fn scaled(seconds: f64, scale: f64) -> Duration {
+    Duration::try_from_secs_f64(seconds * scale).unwrap_or(Duration::MAX)
+}
+
+/// ステートを順にたどり、入った・出たイベントを `trail` に残す。
 async fn walk(
-    lambda: &Lambda,
-    definition: &Definition,
-    context: &Context<'_>,
+    run: &Run<'_>,
+    trail: &mut Trail<'_>,
+    flow: &Flow,
     mut input: Value,
 ) -> Result<Value, Terminal> {
-    let mut name = definition.start_at.clone();
+    let mut name = flow.start_at.clone();
     loop {
-        let state = &definition.states[&name];
+        let state = &flow.states[&name];
         let entered_ms = now_millis();
-        let (output, next) = match &state.kind {
-            StateKind::Fail { error, cause } => {
-                return Err(Terminal::Failed {
-                    error: error.clone(),
-                    cause: cause.clone(),
-                });
-            }
-            StateKind::Succeed => (output_of(state, input_of(state, &input)?)?, None),
-            StateKind::Pass {
-                result,
-                parameters,
-                result_path,
-            } => {
-                let object = context.object(&name, entered_ms, 0);
-                let effective = input_of(state, &input)?;
-                let result = match (result, parameters) {
-                    (Some(result), _) => result.clone(),
-                    (None, Some(parameters)) => render_template(parameters, &effective, &object)
-                        .map_err(Failure::runtime)?,
-                    (None, None) => effective,
-                };
-                let merged = apply_result_path(result_path, input.clone(), result)?;
-                (output_of(state, merged)?, state.next.clone())
-            }
-            StateKind::Task(task) => {
-                match run_task(lambda, task, state, &name, context, entered_ms, &input).await? {
-                    TaskOutcome::Done(merged) => (output_of(state, merged)?, state.next.clone()),
-                    // Catch の遷移先には OutputPath を掛けない（ASL の仕様の読み。本物では未実測）。
-                    TaskOutcome::Caught(merged, next) => (merged, Some(next)),
-                }
-            }
-        };
+        let state_type = state_type(&state.kind);
+        let entered = trail.record_at(entered_ms, Body::state_entered(state_type, &name, &input));
+        // 失敗したステートからは出ない（`…StateExited` が無い）。
+        let (output, next) = step(run, trail, state, &name, entered_ms, &input)
+            .await
+            .map_err(|halt| halt.locate(&name, entered))?;
+        trail.record(Body::state_exited(state_type, &name, &output));
         match next {
             Some(next) => {
                 name = next;
@@ -195,224 +238,209 @@ async fn walk(
             }
             None => return Ok(output),
         }
+        // Pass と Choice だけのループには待ちが無い。ここで譲らないと、TimeoutSeconds も、ほかの実行も動かない。
+        // 最初のステートの前では譲らない（並んで始まる Map の子が、要素の順に動き出さなくなる）。
+        tokio::task::yield_now().await;
     }
 }
 
-enum TaskOutcome {
-    Done(Value),
-    Caught(Value, String),
+/// 定義の `Type`。
+fn state_type(kind: &StateKind) -> &'static str {
+    match kind {
+        StateKind::Pass { .. } => "Pass",
+        StateKind::Task(_) => "Task",
+        StateKind::Choice(_) => "Choice",
+        StateKind::Wait(_) => "Wait",
+        StateKind::Map(_) => "Map",
+        StateKind::Succeed => "Succeed",
+        StateKind::Fail(_) => "Fail",
+    }
 }
 
-async fn run_task(
-    lambda: &Lambda,
-    task: &Task,
+/// 1 つのステートを動かし、出力と次のステートを返す。
+async fn step(
+    run: &Run<'_>,
+    trail: &mut Trail<'_>,
     state: &State,
     name: &str,
-    context: &Context<'_>,
     entered_ms: i64,
     input: &Value,
-) -> Result<TaskOutcome, Terminal> {
-    let effective = input_of(state, input)?;
-    let mut attempts = vec![0u64; task.retry.len()];
-    let mut retry_count = 0;
-
-    let failure = loop {
-        let object = context.object(name, entered_ms, retry_count);
-        let parameters = match &task.parameters {
-            Some(template) => {
-                render_template(template, &effective, &object).map_err(Failure::runtime)?
-            }
-            None => effective.clone(),
-        };
-        let attempt = tokio::time::timeout(
-            Duration::from_secs(task.timeout_seconds),
-            invoke(lambda, &task.resource, &parameters),
-        )
-        .await
-        .unwrap_or_else(|_| Err(Failure::new(TIMEOUT, "Task timed out.")));
-
-        let failure = match attempt {
-            Ok(result) => {
-                let selected = match &task.result_selector {
-                    Some(template) => {
-                        render_template(template, &result, &object).map_err(Failure::runtime)?
-                    }
-                    None => result,
-                };
-                return Ok(TaskOutcome::Done(apply_result_path(
-                    &task.result_path,
-                    input.clone(),
-                    selected,
-                )?));
-            }
-            Err(failure) if failure.error == RUNTIME => return Err(failure.into()),
-            Err(failure) => failure,
-        };
-
-        match retry_delay(&task.retry, &mut attempts, &failure.error) {
-            Some(delay) => {
-                tokio::time::sleep(delay).await;
-                retry_count += 1;
-            }
-            None => break failure,
+) -> Result<(Value, Option<String>), Halt> {
+    let object = run.context.object(name, entered_ms, 0);
+    Ok(match &state.kind {
+        StateKind::Fail(fail) => {
+            let (error, cause) = fail.evaluate(input, &object).map_err(RuntimeError)?;
+            return Err(Halt::Failed(Terminal::Failed { error, cause }));
         }
-    };
-
-    match find_catcher(&task.catch, &failure.error) {
-        Some(catcher) => {
-            let merged =
-                apply_result_path(&catcher.result_path, input.clone(), failure.to_output())?;
-            Ok(TaskOutcome::Caught(merged, catcher.next.clone()))
+        StateKind::Succeed => {
+            let effective = input_of(state, input, &object)?;
+            (output_of(state, effective, &object)?, None)
         }
-        None => Err(failure.into()),
-    }
-}
-
-async fn invoke(
-    lambda: &Lambda,
-    resource: &Resource,
-    parameters: &Value,
-) -> Result<Value, Failure> {
-    match resource {
-        Resource::LambdaInvoke => {
-            let function = parameters
-                .get("FunctionName")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    Failure::runtime("'FunctionName' in 'Parameters' must be a string".into())
-                })?;
-            let invocation_type = parameters.get("InvocationType").and_then(Value::as_str);
-            let invocation = lambda
-                .invoke(function, parameters.get("Payload"), invocation_type)
-                .await?;
-            // 本物はほかに SdkHttpMetadata と SdkResponseMetadata を付ける（sfn-local は付けない）。
-            Ok(json!({
-                "ExecutedVersion": invocation.executed_version,
-                "Payload": invocation.payload,
-                "StatusCode": invocation.status,
-            }))
+        StateKind::Wait(wait) => {
+            let effective = input_of(state, input, &object)?;
+            run_wait(run, wait, &effective).await?;
+            (output_of(state, effective, &object)?, state.next.clone())
         }
-        Resource::LambdaFunction(function) => Ok(lambda
-            .invoke(function, Some(parameters), None)
-            .await?
-            .payload),
-    }
-}
-
-/// 次の再試行までの待ち時間。再試行しないなら `None`。最初に一致した Retrier だけを見る（ASL の仕様）。
-fn retry_delay(retriers: &[Retrier], attempts: &mut [u64], error: &str) -> Option<Duration> {
-    let index = retriers
-        .iter()
-        .position(|retrier| matches_any(&retrier.error_equals, error))?;
-    let retrier = &retriers[index];
-    let count = attempts[index];
-    if count >= retrier.max_attempts {
-        return None;
-    }
-    attempts[index] += 1;
-    let mut seconds = retrier.interval_seconds as f64 * retrier.backoff_rate.powi(count as i32);
-    if let Some(max) = retrier.max_delay_seconds {
-        seconds = seconds.min(max as f64);
-    }
-    Some(Duration::from_secs_f64(seconds))
-}
-
-fn find_catcher<'a>(catchers: &'a [Catcher], error: &str) -> Option<&'a Catcher> {
-    catchers
-        .iter()
-        .find(|catcher| matches_any(&catcher.error_equals, error))
-}
-
-/// `States.ALL` は States.Runtime 以外のすべて、`States.TaskFailed` は States.Timeout 以外のすべてに一致する。
-fn matches_any(names: &[String], error: &str) -> bool {
-    names.iter().any(|name| match name.as_str() {
-        "States.ALL" => error != RUNTIME,
-        "States.TaskFailed" => error != RUNTIME && error != TIMEOUT,
-        other => other == error,
+        StateKind::Choice(choice) => {
+            let effective = input_of(state, input, &object)?;
+            let next = choice
+                .select(&effective, &object)
+                .map_err(RuntimeError)?
+                .ok_or_else(no_choice_matched)?
+                .to_string();
+            (output_of(state, effective, &object)?, Some(next))
+        }
+        StateKind::Pass {
+            result,
+            parameters,
+            result_path,
+        } => {
+            let effective = input_of(state, input, &object)?;
+            let result = match (result, parameters) {
+                (Some(result), _) => result.clone(),
+                (None, Some(parameters)) => {
+                    render_template(parameters, &effective, &object).map_err(RuntimeError)?
+                }
+                (None, None) => effective,
+            };
+            let merged = apply_result_path(result_path, input.clone(), result)?;
+            (output_of(state, merged, &object)?, state.next.clone())
+        }
+        StateKind::Task(task) => {
+            let outcome = run_task(run, trail, task, state, name, entered_ms, input).await?;
+            outcome.transition(state)
+        }
+        StateKind::Map(map) => {
+            let outcome = run_map(run, trail, map, state, name, entered_ms, input).await?;
+            outcome.transition(state)
+        }
     })
 }
 
+/// どの規則にも合わず `Default` も無い。`States.NoChoiceMatched` ではなく、Catch でも拾えない（2026-12-22 実測）。
+fn no_choice_matched() -> RuntimeError {
+    RuntimeError(
+        "Failed to transition out of the state. The state does not point to a next state.".into(),
+    )
+}
+
 /// InputPath。`null` なら `{}`。
-fn input_of(state: &State, input: &Value) -> Result<Value, Failure> {
-    select(&state.input_path, input)
+fn input_of(state: &State, input: &Value, context: &Value) -> Result<Value, RuntimeError> {
+    select(&state.input_path, input, context)
 }
 
 /// OutputPath。`null` なら `{}`。
-fn output_of(state: &State, output: Value) -> Result<Value, Failure> {
-    select(&state.output_path, &output)
+fn output_of(state: &State, output: Value, context: &Value) -> Result<Value, RuntimeError> {
+    select(&state.output_path, &output, context)
 }
 
-fn select(path: &Option<Path>, value: &Value) -> Result<Value, Failure> {
+fn select(path: &Option<Path>, value: &Value, context: &Value) -> Result<Value, RuntimeError> {
     match path {
-        Some(path) => path.select(value, &Value::Null).map_err(Failure::runtime),
+        Some(path) => path.select(value, context).map_err(RuntimeError),
         None => Ok(json!({})),
     }
 }
 
+/// 結果に ResultSelector・ResultPath・OutputPath を順に掛けて、ステートの出力にする。
+fn finish(
+    state: &State,
+    result_selector: &Option<Value>,
+    result_path: &Option<Path>,
+    input: &Value,
+    result: Value,
+    context: &Value,
+) -> Result<Value, RuntimeError> {
+    let selected = match result_selector {
+        Some(template) => render_template(template, &result, context).map_err(RuntimeError)?,
+        None => result,
+    };
+    let merged = apply_result_path(result_path, input.clone(), selected)?;
+    output_of(state, merged, context)
+}
+
 /// ResultPath。`null` なら結果を捨てて入力をそのまま渡す。
-fn apply_result_path(path: &Option<Path>, input: Value, result: Value) -> Result<Value, Failure> {
+fn apply_result_path(
+    path: &Option<Path>,
+    input: Value,
+    result: Value,
+) -> Result<Value, RuntimeError> {
     match path {
-        Some(path) => path.assign(input, result).map_err(Failure::runtime),
+        Some(path) => path.assign(input, result).map_err(RuntimeError),
         None => Ok(input),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
-    fn retrier(
-        errors: &[&str],
-        interval: u64,
-        max: u64,
-        rate: f64,
-        max_delay: Option<u64>,
-    ) -> Retrier {
-        Retrier {
-            error_equals: errors.iter().map(|e| e.to_string()).collect(),
-            interval_seconds: interval,
-            max_attempts: max,
-            backoff_rate: rate,
-            max_delay_seconds: max_delay,
-        }
-    }
-
-    #[test]
-    fn 再試行の間隔は倍率で伸び_上限で止まる() {
-        let retriers = [retrier(&["Lambda.ServiceException"], 2, 3, 2.0, Some(5))];
-        let mut attempts = [0];
-        let delays: Vec<_> =
-            std::iter::from_fn(|| retry_delay(&retriers, &mut attempts, "Lambda.ServiceException"))
-                .collect();
-        assert_eq!(
-            delays,
-            [
-                Duration::from_secs(2),
-                Duration::from_secs(4),
-                Duration::from_secs(5)
-            ]
+    /// StartExecution が実行を Store に入れてからタスクを起こすまでの間に、StopExecution が来たとき。
+    #[tokio::test]
+    async fn 起こす前に止められた実行は何も動かさない() {
+        let store = Arc::new(Store::default());
+        let definition =
+            r#"{"StartAt": "W", "States": {"W": {"Type": "Wait", "Seconds": 600, "End": true}}}"#;
+        let state_machine = StateMachine {
+            arn: "machine".into(),
+            name: "machine".into(),
+            definition_text: definition.into(),
+            definition: Arc::new(crate::asl::parse(definition).unwrap()),
+            role_arn: "role".into(),
+            kind: "STANDARD".into(),
+            creation_ms: 0,
+        };
+        let execution = Execution {
+            arn: "a".into(),
+            state_machine_arn: "machine".into(),
+            name: "a".into(),
+            input: "{}".into(),
+            start_ms: 0,
+            status: Status::Running,
+        };
+        store.start_execution(execution.clone(), "role");
+        store.finish(
+            "a",
+            Status::Aborted {
+                stop_ms: 1,
+                error: None,
+                cause: None,
+            },
         );
+
+        let executions = Executions::default();
+        let lambda = Arc::new(Lambda::new(None, BTreeMap::new()));
+        spawn(
+            &executions,
+            store.clone(),
+            lambda,
+            state_machine,
+            execution,
+            1.0,
+        );
+
+        // タスクが終わると、持っていた Store を手放す。
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while Arc::strong_count(&store) > 1 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("Wait に入らずに終わる");
     }
 
+    /// DISTRIBUTED の Map の子の `Cause`（stderr に出る）。履歴が無いので、番号は出さない。
     #[test]
-    fn 最初に一致した_retrier_だけを数える() {
-        let retriers = [
-            retrier(&["A"], 1, 0, 2.0, None),
-            retrier(&["States.ALL"], 1, 5, 2.0, None),
-        ];
-        let mut attempts = [0, 0];
-        assert_eq!(retry_delay(&retriers, &mut attempts, "A"), None);
-        assert!(retry_delay(&retriers, &mut attempts, "B").is_some());
-    }
-
-    #[test]
-    fn states_all_と_task_failed_の一致の範囲() {
-        let all = ["States.ALL".to_string()];
-        let task_failed = ["States.TaskFailed".to_string()];
-        assert!(matches_any(&all, "Lambda.ServiceException"));
-        assert!(matches_any(&all, TIMEOUT));
-        assert!(!matches_any(&all, RUNTIME));
-        assert!(matches_any(&task_failed, "Boom"));
-        assert!(!matches_any(&task_failed, TIMEOUT));
+    fn 履歴の無い子の_cause_には番号が無い() {
+        let mut trail = Trail::silent();
+        let entered = trail.record_at(0, Body::state_entered("Pass", "A", &Value::Null));
+        let Terminal::Failed { error, cause } =
+            Halt::Runtime(RuntimeError("why".into())).locate("A", entered);
+        assert_eq!(error.as_deref(), Some(RUNTIME));
+        assert_eq!(
+            cause.as_deref(),
+            Some("An error occurred while executing the state 'A'. why")
+        );
     }
 }

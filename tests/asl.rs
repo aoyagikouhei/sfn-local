@@ -92,6 +92,47 @@ async fn 関数の_arn_を直に書くと戻り値がそのまま結果になる
 }
 
 #[tokio::test]
+async fn 関数名を読み替え_修飾子は残し_無い名前はそのまま呼ぶ() {
+    let lambda = FakeLambda::echo().await;
+    let harness = Harness::builder()
+        .lambda(&lambda)
+        .map_function("prod-worker", "worker")
+        // 読み替えた先の名前も表にあるが、もう一度は引かない。
+        .map_function("worker", "other")
+        .start()
+        .await;
+    let arn = "arn:aws:lambda:us-east-1:123456789012:function:prod-worker";
+    let direct = |resource: String| json!({"Type": "Task", "Resource": resource, "End": true});
+    let cases = [
+        (invoke_state("prod-worker"), "worker", None),
+        (invoke_state(arn), "worker", None),
+        (
+            invoke_state("123456789012:function:prod-worker:live"),
+            "worker",
+            Some("Qualifier=live"),
+        ),
+        (direct(arn.to_string()), "worker", None),
+        (
+            direct(format!("{arn}:live")),
+            "worker",
+            Some("Qualifier=live"),
+        ),
+        (invoke_state("prod-worker-2"), "prod-worker-2", None),
+        (invoke_state("Prod-Worker"), "Prod-Worker", None),
+    ];
+    for (i, (state, function, query)) in cases.into_iter().enumerate() {
+        let described = harness
+            .run(&format!("m{i}"), single(state.clone()), json!({}))
+            .await;
+        assert_eq!(described["status"], "SUCCEEDED", "{state}");
+        let call = lambda.calls().pop().unwrap();
+        assert_eq!(call.function, function, "{state}");
+        assert_eq!(call.query.as_deref(), query, "{state}");
+    }
+    assert_eq!(lambda.calls().len(), 7);
+}
+
+#[tokio::test]
 async fn 関数のエラーは_error_type_と本文で_failed_になる() {
     let body = r#"{"errorType":"QueryError","errorMessage":"bad sql"}"#;
     let lambda = FakeLambda::start(move |_, _| {
@@ -107,6 +148,55 @@ async fn 関数のエラーは_error_type_と本文で_failed_になる() {
     assert_eq!(described["error"], "QueryError");
     assert_eq!(described["cause"], body);
     assert!(described.get("output").is_none());
+}
+
+/// 2026-12-22 実測。関数の失敗でない応答の本文は、どちらの書き方でも詰め直さない（本物では未実測）。
+#[tokio::test]
+async fn 関数の失敗の_cause_は_lambda_invoke_だけ空白を詰める() {
+    const SPACED: &str = r#"{"errorMessage": "a: b, c", "errorType": "Boom", "stackTrace": [ ]}"#;
+    const COMPACT: &str = r#"{"errorMessage":"a: b, c","errorType":"Boom","stackTrace":[]}"#;
+    const NO_TYPE: &str = r#"{"errorMessage": "x"}"#;
+    let lambda = FakeLambda::start(|call, _| {
+        let (status, body) = match call.function.as_str() {
+            "cargo-lambda" => return LambdaReply::raw(500, SPACED.into()),
+            "service" => return LambdaReply::raw(500, NO_TYPE.into()),
+            "no-type" => (200, NO_TYPE),
+            "not-json" => (200, "not  json"),
+            _ => (200, SPACED),
+        };
+        LambdaReply::raw(status, body.into()).header("x-amz-function-error", "Unhandled")
+    })
+    .await;
+    let harness = Harness::builder().lambda(&lambda).start().await;
+
+    for (function, error, invoke, direct) in [
+        ("worker", "Boom", COMPACT, SPACED),
+        ("cargo-lambda", "Boom", COMPACT, SPACED),
+        (
+            "no-type",
+            "Lambda.Unknown",
+            r#"{"errorMessage":"x"}"#,
+            NO_TYPE,
+        ),
+        ("not-json", "Lambda.Unknown", "not  json", "not  json"),
+        ("service", "Lambda.ServiceException", NO_TYPE, NO_TYPE),
+    ] {
+        let arn = format!("arn:aws:lambda:us-east-1:123456789012:function:{function}");
+        let states = [
+            ("invoke", invoke_state(function), invoke),
+            (
+                "direct",
+                json!({"Type": "Task", "Resource": arn, "End": true}),
+                direct,
+            ),
+        ];
+        for (kind, state, cause) in states {
+            let name = format!("{function}-{kind}");
+            let described = harness.run(&name, single(state), json!({})).await;
+            assert_eq!(described["error"], error, "{name}");
+            assert_eq!(described["cause"], cause, "{name}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -252,9 +342,23 @@ async fn task_の_timeout_seconds_は_states_timeout_で拾える() {
     let mut state = invoke_state("slow");
     state["TimeoutSeconds"] = json!(1);
 
-    let described = harness.run("example", single(state), json!({})).await;
+    let mut caught = single(state.clone());
+    caught["States"]["S"]["Catch"] =
+        json!([{"ErrorEquals": ["States.Timeout"], "Next": "Recovered"}]);
+    caught["States"]["Recovered"] = json!({"Type": "Pass", "End": true});
+
+    // cause が無いことと、Catch には空文字列で渡ることは 2026-12-22 実測。
+    let described = harness.run("failed", single(state), json!({})).await;
     assert_eq!(described["status"], "FAILED");
     assert_eq!(described["error"], "States.Timeout");
+    assert!(described.get("cause").is_none(), "{described}");
+
+    let described = harness.run("caught", caught, json!({})).await;
+    assert_eq!(described["status"], "SUCCEEDED", "{described}");
+    assert_eq!(
+        output(&described),
+        json!({"Error": "States.Timeout", "Cause": ""})
+    );
 }
 
 #[tokio::test]

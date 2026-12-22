@@ -1,7 +1,8 @@
-//! 結合テストの足場。本物の `sfn_local::router` と偽の Lambda（Invoke API）を同じプロセスに立て、素の HTTP で叩く。
+//! 結合テストの足場。本物の `sfn_local::Server` と偽の Lambda（Invoke API）を同じプロセスに立て、素の HTTP で叩く。
 
 #![allow(dead_code)] // テストのファイルごとに使うヘルパが違う。
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -14,6 +15,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde_json::{Value, json};
+use sfn_local::Server;
 use sfn_local::config::Config;
 use tokio::net::TcpListener;
 
@@ -25,7 +27,7 @@ pub fn state_machine_arn(name: &str) -> String {
 }
 
 pub struct Harness {
-    addr: SocketAddr,
+    server: Server,
     client: reqwest::Client,
 }
 
@@ -39,7 +41,9 @@ pub struct Reply {
 #[derive(Default)]
 pub struct HarnessBuilder {
     lambda_endpoint: Option<String>,
+    lambda_function_map: BTreeMap<String, String>,
     state_machines_dir: Option<PathBuf>,
+    wait_time_scale: Option<f64>,
 }
 
 impl HarnessBuilder {
@@ -53,32 +57,36 @@ impl HarnessBuilder {
         self
     }
 
+    /// 関数名の読み替えを 1 件足す。
+    pub fn map_function(mut self, from: &str, to: &str) -> Self {
+        self.lambda_function_map.insert(from.into(), to.into());
+        self
+    }
+
     pub fn state_machines_dir(mut self, dir: PathBuf) -> Self {
         self.state_machines_dir = Some(dir);
         self
     }
 
+    pub fn wait_time_scale(mut self, scale: f64) -> Self {
+        self.wait_time_scale = Some(scale);
+        self
+    }
+
     pub async fn start(self) -> Harness {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("待ち受けできる");
-        let addr = listener.local_addr().expect("アドレスを取れる");
-        let config = Config {
-            bind_address: addr.to_string(),
-            region: REGION.into(),
-            account_id: ACCOUNT_ID.into(),
-            state_machines_dir: self.state_machines_dir,
-            lambda_endpoint: self.lambda_endpoint,
-        };
-        let (router, _) = sfn_local::router(config).expect("組み立てられる");
-        tokio::spawn(async move {
-            axum::serve(listener, router)
-                .await
-                .expect("サーバが動き続ける");
-        });
+        let mut config = Config::default();
+        config.bind_address = "127.0.0.1:0".into();
+        config.region = REGION.into();
+        config.account_id = ACCOUNT_ID.into();
+        config.state_machines_dir = self.state_machines_dir;
+        config.lambda_endpoint = self.lambda_endpoint;
+        config.lambda_function_map = self.lambda_function_map;
+        if let Some(scale) = self.wait_time_scale {
+            config.wait_time_scale = scale;
+        }
 
         Harness {
-            addr,
+            server: Server::start(config).await.expect("起動できる"),
             client: reqwest::Client::new(),
         }
     }
@@ -93,11 +101,21 @@ impl Harness {
         Self::builder().start().await
     }
 
+    pub fn server(&self) -> &Server {
+        &self.server
+    }
+
+    /// サーバだけを止める。クライアント（つないだままの接続）は返す。
+    pub async fn stop(self) -> reqwest::Client {
+        self.server.stop().await;
+        self.client
+    }
+
     /// `X-Amz-Target` を付けて `POST /` する。`None` ならヘッダを付けない。
     pub async fn post(&self, target: Option<&str>, body: &str) -> Reply {
         let mut request = self
             .client
-            .post(format!("http://{}/", self.addr))
+            .post(self.server.url())
             .header("content-type", "application/x-amz-json-1.0")
             .body(body.to_string());
         if let Some(target) = target {
@@ -182,12 +200,49 @@ impl Harness {
         panic!("10 秒待っても終わらない: {execution_arn}");
     }
 
+    /// 実行のイベントを全部、古いものから返す。
+    pub async fn history(&self, execution_arn: &str) -> Vec<Value> {
+        let body = self
+            .ok(
+                "GetExecutionHistory",
+                json!({ "executionArn": execution_arn, "maxResults": 1000 }),
+            )
+            .await;
+        assert!(body.get("nextToken").is_none(), "1 ページに収まる");
+        body["events"].as_array().unwrap().clone()
+    }
+
     /// 定義を作って、入力を渡して、終わるまで待つ。
     pub async fn run(&self, name: &str, definition: Value, input: Value) -> Value {
         let arn = self.create(name, definition).await;
         let execution_arn = self.start_execution(&arn, input).await;
         self.wait(&execution_arn).await
     }
+}
+
+/// エンジンが作った `States.Runtime` の `cause`。`id` はそのステートの `…StateEntered` の番号で、最初のステートなら 2（2026-12-22 実測）。
+pub fn located(state: &str, id: u64, cause: &str) -> String {
+    format!(
+        "An error occurred while executing the state '{state}' (entered at the event id #{id}). {cause}"
+    )
+}
+
+/// イベントの並びを、実測の記録と同じ `id←previousEventId 種類` の形にする。
+pub fn chain(events: &[Value]) -> Vec<String> {
+    events
+        .iter()
+        .map(|event| {
+            let kind = event["type"].as_str().unwrap();
+            format!("{}←{} {kind}", event["id"], event["previousEventId"])
+        })
+        .collect()
+}
+
+/// 実行が始まってから終わるまでの秒数。引き算の誤差で 0.2 秒が 0.19999… にならないよう、ミリ秒に丸める。
+pub fn elapsed(described: &Value) -> f64 {
+    let seconds =
+        described["stopDate"].as_f64().unwrap() - described["startDate"].as_f64().unwrap();
+    (seconds * 1000.0).round() / 1000.0
 }
 
 /// 偽の Lambda の応答。

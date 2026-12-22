@@ -9,9 +9,6 @@ const NOT_IMPLEMENTED: &[&str] = &[
     "UpdateStateMachine",
     "DeleteStateMachine",
     "StartSyncExecution",
-    "StopExecution",
-    "ListExecutions",
-    "GetExecutionHistory",
 ];
 
 #[tokio::test]

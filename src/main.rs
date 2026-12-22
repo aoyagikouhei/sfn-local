@@ -1,7 +1,8 @@
 use std::error::Error;
+use std::io;
 
+use sfn_local::Server;
 use sfn_local::config::Config;
-use tokio::net::TcpListener;
 
 /// ローカル用の Step Functions 代役。
 #[tokio::main]
@@ -12,23 +13,58 @@ async fn main() -> Result<(), Box<dyn Error>> {
         eprintln!("{reason}");
         std::process::exit(1);
     };
+    // 起動より先に受け始める。起動の途中で届いたシグナルも取りこぼさない。
+    let stop_signal =
+        stop_signal().unwrap_or_else(|e| exit(format!("シグナルを受けられません: {e}")));
     let config = Config::from_env().unwrap_or_else(|reason| exit(reason));
-    let summary = format!(
-        "sfn-local listening on {} (region: {}, account: {}, lambda endpoint: {})",
-        config.bind_address,
+    let settings = format!(
+        "region: {}, account: {}, lambda endpoint: {}",
         config.region,
         config.account_id,
         config.lambda_endpoint.as_deref().unwrap_or("-")
     );
-    let listener = TcpListener::bind(&config.bind_address).await?;
-    let (router, loaded) = sfn_local::router(config).unwrap_or_else(|reason| exit(reason));
+    let server = Server::start(config)
+        .await
+        .unwrap_or_else(|reason| exit(reason));
 
-    println!("{summary}");
-    for arn in loaded {
+    println!("sfn-local listening on {} ({settings})", server.addr());
+    for arn in server.state_machine_arns() {
         println!("state machine loaded: {arn}");
     }
 
-    axum::serve(listener, router).await?;
+    // シグナルが来たら `wait` の future ごと `Server` を捨てて待ち受けを閉じ、走っている実行はランタイムと一緒に
+    // 終わらせる。`Server::stop` は、リクエストを送りきらないクライアントがいると最大 1 秒待つ。
+    tokio::select! {
+        result = server.wait() => result?,
+        () = stop_signal => {}
+    }
 
     Ok(())
+}
+
+/// SIGTERM（`docker stop`）か SIGINT（Ctrl-C）が届くと終わる future。
+///
+/// コンテナでは sfn-local が PID 1 になり、ハンドラの無いシグナルは無視される。
+#[cfg(unix)]
+fn stop_signal() -> io::Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    })
+}
+
+#[cfg(not(unix))]
+fn stop_signal() -> io::Result<impl Future<Output = ()>> {
+    Ok(async {
+        // 受けられないときは、OS の既定の動き（終了）に任せる。
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    })
 }

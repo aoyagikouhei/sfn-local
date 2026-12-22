@@ -109,17 +109,22 @@ pub(crate) fn start_execution(app: &App, body: &[u8]) -> Response {
         status: Status::Running,
     };
 
-    match app.store.start_execution(execution) {
+    match app
+        .store
+        .start_execution(execution, &state_machine.role_arn)
+    {
         Started::New(execution) => {
             let response = StartExecutionResponse {
                 execution_arn: execution.arn.clone(),
                 start_date: execution.start_ms,
             };
             engine::spawn(
+                &app.executions,
                 app.store.clone(),
                 app.lambda.clone(),
                 state_machine,
                 execution,
+                app.config.wait_time_scale,
             );
             ok(&response)
         }
@@ -159,7 +164,7 @@ struct DescribeExecutionResponse {
     /// SUCCEEDED だけ。
     #[serde(skip_serializing_if = "Option::is_none")]
     output: Option<String>,
-    /// FAILED だけ。TIMED_OUT は error も cause も返さない（2026-09-08 実測）。
+    /// FAILED と ABORTED だけ。TIMED_OUT は error も cause も返さない（2026-09-08 実測）。
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -183,34 +188,20 @@ pub(crate) fn describe_execution(app: &App, body: &[u8]) -> Response {
         execution_arn: execution.arn,
         state_machine_arn: execution.state_machine_arn,
         name: execution.name,
-        status: "RUNNING",
+        status: execution.status.name(),
         start_date: execution.start_ms,
-        stop_date: None,
+        stop_date: execution.status.stop_ms(),
         input: execution.input,
         output: None,
         error: None,
         cause: None,
     };
     match execution.status {
-        Status::Running => {}
-        Status::Succeeded { stop_ms, output } => {
-            response.status = "SUCCEEDED";
-            response.stop_date = Some(stop_ms);
-            response.output = Some(output);
-        }
-        Status::Failed {
-            stop_ms,
-            error,
-            cause,
-        } => {
-            response.status = "FAILED";
-            response.stop_date = Some(stop_ms);
+        Status::Running | Status::TimedOut { .. } => {}
+        Status::Succeeded { output, .. } => response.output = Some(output),
+        Status::Failed { error, cause, .. } | Status::Aborted { error, cause, .. } => {
             response.error = error;
             response.cause = cause;
-        }
-        Status::TimedOut { stop_ms } => {
-            response.status = "TIMED_OUT";
-            response.stop_date = Some(stop_ms);
         }
     }
     ok(&response)
