@@ -49,8 +49,8 @@ Known differences from the real Step Functions.
 - Not measured: where a key that `ResultPath` overwrites ends up. sfn-local keeps it in place.
 - Not measured for `Wait`: combining `SecondsPath` with `InputPath`, and the messages for paths that are not reference paths other
   than `$$...`, `s` and `$.a[*]` (sfn-local uses its own text).
-- Not measured for a failed `lambda:invoke` function: the cause when the body has no `errorType`. sfn-local removes the spaces
-  there too if the body is JSON.
+- Not measured for a failed `lambda:invoke` function: the cause when the body has no `errorType` (sfn-local removes the spaces
+  there too if the body is JSON), and whether `\uXXXX` escapes in the body are kept (sfn-local writes the characters themselves).
 - Not measured for `Fail` and `States.JsonToString`: the message for having both `Error` and `ErrorPath` (or `Cause` and
   `CausePath`), a fixed `"Error": ""` (sfn-local returns `"error": ""`), spaces around the argument of the function (sfn-local
   allows them), and whether the real service accepts a filter there.
