@@ -22,3 +22,6 @@
 - Reject unknown fields in a `Choice` state instead of ignoring them.
 - In `Parameters` and `ResultSelector`, an index past the end of an array gives `null` instead of failing.
 - Keep object keys in input order instead of sorting them. This enables `preserve_order` of `serde_json`, also in a crate that embeds sfn-local ([docs/embedding.md](docs/embedding.md)).
+- Read `Error` and `Cause` of a `Fail` state from the input with `ErrorPath` and `CausePath` ([docs/asl.md](docs/asl.md#fail)).
+- Add the intrinsic function `States.JsonToString` in `Parameters`, `ResultSelector`, `ErrorPath` and `CausePath` ([docs/asl.md](docs/asl.md#statesjsontostring)).
+- When a `$$` path in `Parameters` or `ResultSelector` does not resolve, the `cause` shows the context object instead of the input, as on the real service.

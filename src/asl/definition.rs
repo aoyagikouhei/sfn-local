@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use serde_json::{Map, Value};
 
 use super::choice::{Choice, parse_choice};
+use super::fail::{Fail, parse_fail};
 use super::path::{Path, validate_template};
 use super::task::{Task, parse_task};
 use super::wait::{Wait, parse_wait};
@@ -41,10 +42,7 @@ pub enum StateKind {
     Choice(Choice),
     Wait(Wait),
     Succeed,
-    Fail {
-        error: Option<String>,
-        cause: Option<String>,
-    },
+    Fail(Fail),
 }
 
 /// 読み込みの失敗。文言は `Invalid State Machine Definition: '<ここ>'` の括弧の中に入る。
@@ -95,7 +93,7 @@ pub fn parse(text: &str) -> Result<Definition, String> {
             StateKind::Pass { .. }
             | StateKind::Wait(_)
             | StateKind::Succeed
-            | StateKind::Fail { .. } => {}
+            | StateKind::Fail(_) => {}
         }
         for target in targets {
             if !states.contains_key(target) {
@@ -129,17 +127,7 @@ fn parse_state(raw: &Map<String, Value>, pointer: &str) -> Result<State, String>
         },
         "Task" => StateKind::Task(Box::new(parse_task(raw, pointer)?)),
         "Succeed" => StateKind::Succeed,
-        "Fail" => {
-            for field in ["ErrorPath", "CausePath"] {
-                if raw.contains_key(field) {
-                    return Err(unsupported(&format!("the field '{field}'"), pointer));
-                }
-            }
-            StateKind::Fail {
-                error: optional_str(raw, "Error", pointer)?,
-                cause: optional_str(raw, "Cause", pointer)?,
-            }
-        }
+        "Fail" => StateKind::Fail(parse_fail(raw, pointer)?),
         "Choice" => StateKind::Choice(parse_choice(raw, pointer)?),
         "Wait" => StateKind::Wait(parse_wait(raw, pointer)?),
         "Parallel" | "Map" => {
@@ -154,7 +142,7 @@ fn parse_state(raw: &Map<String, Value>, pointer: &str) -> Result<State, String>
     // ステートの直下に Next も End も求めないもの。
     let no_next = matches!(
         kind,
-        StateKind::Succeed | StateKind::Fail { .. } | StateKind::Choice(_)
+        StateKind::Succeed | StateKind::Fail(_) | StateKind::Choice(_)
     );
     let next = optional_str(raw, "Next", pointer)?;
     let end = raw.get("End").and_then(Value::as_bool) == Some(true);
@@ -171,7 +159,7 @@ fn parse_state(raw: &Map<String, Value>, pointer: &str) -> Result<State, String>
         }
     }
 
-    let (input_path, output_path) = if matches!(kind, StateKind::Fail { .. }) {
+    let (input_path, output_path) = if matches!(kind, StateKind::Fail(_)) {
         (None, None)
     } else {
         (
@@ -240,7 +228,7 @@ pub(super) fn template(
 }
 
 /// 本物では有効だが sfn-local が未対応の書き方と、壊れた書き方を分ける。
-fn prefix(error: &str) -> &'static str {
+pub(super) fn prefix(error: &str) -> &'static str {
     if error.starts_with("intrinsic") || error.starts_with("unsupported") {
         UNSUPPORTED
     } else {
