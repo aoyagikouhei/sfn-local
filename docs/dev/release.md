@@ -70,4 +70,7 @@ gh run rerun <run-id> --failed
 gh workflow run docker --ref vX.Y.Z    # run をやり直せないとき。--ref はタグにする（ブランチを選ぶと何もしない）
 ```
 
+build の結果を渡す artifact は 1 日で消える（`retention-days: 1`）。merge だけが失敗して 1 日を過ぎたときは、
+`gh workflow run` でビルドからやり直す。
+
 コードや workflow の側が原因なら、直して次の番号を出す。
