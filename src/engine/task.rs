@@ -12,7 +12,7 @@ use crate::history::Body;
 use super::lambda::{CauseText, Lambda};
 use super::retry::{Outcome, Retries, TIMEOUT, catch};
 use super::trail::Trail;
-use super::{Failure, RUNTIME, Run, Terminal, finish, input_of};
+use super::{Failure, Halt, RUNTIME, Run, RuntimeError, finish, input_of};
 
 pub(super) async fn run_task(
     run: &Run<'_>,
@@ -22,7 +22,7 @@ pub(super) async fn run_task(
     name: &str,
     entered_ms: i64,
     input: &Value,
-) -> Result<Outcome, Terminal> {
+) -> Result<Outcome, Halt> {
     let effective = input_of(state, input, &run.context.object(name, entered_ms, 0))?;
     let mut retries = Retries::new(&task.retry);
 
@@ -30,7 +30,7 @@ pub(super) async fn run_task(
         let object = run.context.object(name, entered_ms, retries.count);
         let parameters = match &task.parameters {
             Some(template) => {
-                render_template(template, &effective, &object).map_err(Failure::runtime)?
+                render_template(template, &effective, &object).map_err(RuntimeError)?
             }
             None => effective.clone(),
         };
@@ -87,14 +87,12 @@ pub(super) async fn run_task(
 }
 
 /// 呼ぶ関数。`FunctionName` が文字列でなければ、呼び出しを始める前に失敗する。
-fn function<'a>(resource: &'a Resource, parameters: &'a Value) -> Result<&'a str, Failure> {
+fn function<'a>(resource: &'a Resource, parameters: &'a Value) -> Result<&'a str, RuntimeError> {
     match resource {
         Resource::LambdaInvoke => parameters
             .get("FunctionName")
             .and_then(Value::as_str)
-            .ok_or_else(|| {
-                Failure::runtime("'FunctionName' in 'Parameters' must be a string".into())
-            }),
+            .ok_or_else(|| RuntimeError("'FunctionName' in 'Parameters' must be a string".into())),
         Resource::LambdaFunction(function) => Ok(function),
     }
 }

@@ -50,11 +50,6 @@ impl Failure {
         }
     }
 
-    /// Retry・Catch では拾えず、実行ごと失敗させるエラー（ASL の仕様）。
-    fn runtime(cause: String) -> Self {
-        Self::with_cause(RUNTIME, cause)
-    }
-
     /// Catch が ResultPath に渡すエラーの object。`cause` が無ければ、Task の時間切れは空文字列、Fail は `null`。
     /// `Error` の無い Fail（`error` が空）も `null`（どちらも 2026-12-22 実測。Fail は Parallel の Catch で測った）。
     fn to_output(&self) -> Value {
@@ -68,6 +63,55 @@ impl Failure {
 }
 
 const RUNTIME: &str = "States.Runtime";
+
+/// エンジンが作る `States.Runtime`。中身は、前置きを付ける前の `Cause`。Retry・Catch では拾えず、実行ごと失敗させる（ASL の仕様）。
+///
+/// `Failure` と型を分けて、Fail の `Error` や関数の `errorType` が同じ名前を名乗ったものと区別する（そちらに前置きは付けない）。
+struct RuntimeError(String);
+
+/// ステートが実行を失敗させる理由。`walk` が `Terminal` に変える。
+enum Halt {
+    Runtime(RuntimeError),
+    Failed(Terminal),
+}
+
+impl Halt {
+    /// `States.Runtime` の `Cause` に、ステートの名前と、入ったイベントの `id` の前置きを付ける（2026-12-22 実測）。
+    ///
+    /// 実測で付いたのは InputPath・OutputPath・Parameters・Choice・SecondsPath・ErrorPath・CausePath のエラー、付かなかったのは
+    /// Map の ItemsPath のエラー（ここを通さない）。ResultSelector・ResultPath（Catch のものも）・ItemSelector・文字列でない
+    /// FunctionName は未実測で、付く方とみなした。
+    ///
+    /// `entered` は、履歴の無い DISTRIBUTED の Map の子では `None`。本物の番号が分からないので、番号の部分ごと省く（stderr にだけ出る）。
+    fn locate(self, name: &str, entered: Option<u64>) -> Terminal {
+        match self {
+            Self::Failed(terminal) => terminal,
+            Self::Runtime(RuntimeError(cause)) => {
+                let entered = entered
+                    .map(|id| format!(" (entered at the event id #{id})"))
+                    .unwrap_or_default();
+                Terminal::Failed {
+                    error: Some(RUNTIME.into()),
+                    cause: Some(format!(
+                        "An error occurred while executing the state '{name}'{entered}. {cause}"
+                    )),
+                }
+            }
+        }
+    }
+}
+
+impl From<RuntimeError> for Halt {
+    fn from(error: RuntimeError) -> Self {
+        Self::Runtime(error)
+    }
+}
+
+impl From<Failure> for Halt {
+    fn from(failure: Failure) -> Self {
+        Self::Failed(failure.into())
+    }
+}
 
 /// 実行を始める。StartExecution の応答は待たずに返す。
 pub fn spawn(
@@ -181,10 +225,11 @@ async fn walk(
         let state = &flow.states[&name];
         let entered_ms = now_millis();
         let state_type = state_type(&state.kind);
-        // 返る `id` が、States.Runtime の Cause の前置き `(entered at the event id #<n>)` の n（2026-12-22 実測。前置きは #28）。
-        trail.record_at(entered_ms, Body::state_entered(state_type, &name, &input));
+        let entered = trail.record_at(entered_ms, Body::state_entered(state_type, &name, &input));
         // 失敗したステートからは出ない（`…StateExited` が無い）。
-        let (output, next) = step(run, trail, state, &name, entered_ms, &input).await?;
+        let (output, next) = step(run, trail, state, &name, entered_ms, &input)
+            .await
+            .map_err(|halt| halt.locate(&name, entered))?;
         trail.record(Body::state_exited(state_type, &name, &output));
         match next {
             Some(next) => {
@@ -220,12 +265,12 @@ async fn step(
     name: &str,
     entered_ms: i64,
     input: &Value,
-) -> Result<(Value, Option<String>), Terminal> {
+) -> Result<(Value, Option<String>), Halt> {
     let object = run.context.object(name, entered_ms, 0);
     Ok(match &state.kind {
         StateKind::Fail(fail) => {
-            let (error, cause) = fail.evaluate(input, &object).map_err(Failure::runtime)?;
-            return Err(Terminal::Failed { error, cause });
+            let (error, cause) = fail.evaluate(input, &object).map_err(RuntimeError)?;
+            return Err(Halt::Failed(Terminal::Failed { error, cause }));
         }
         StateKind::Succeed => {
             let effective = input_of(state, input, &object)?;
@@ -240,7 +285,7 @@ async fn step(
             let effective = input_of(state, input, &object)?;
             let next = choice
                 .select(&effective, &object)
-                .map_err(Failure::runtime)?
+                .map_err(RuntimeError)?
                 .ok_or_else(no_choice_matched)?
                 .to_string();
             (output_of(state, effective, &object)?, Some(next))
@@ -254,7 +299,7 @@ async fn step(
             let result = match (result, parameters) {
                 (Some(result), _) => result.clone(),
                 (None, Some(parameters)) => {
-                    render_template(parameters, &effective, &object).map_err(Failure::runtime)?
+                    render_template(parameters, &effective, &object).map_err(RuntimeError)?
                 }
                 (None, None) => effective,
             };
@@ -273,25 +318,25 @@ async fn step(
 }
 
 /// どの規則にも合わず `Default` も無い。`States.NoChoiceMatched` ではなく、Catch でも拾えない（2026-12-22 実測）。
-fn no_choice_matched() -> Failure {
-    Failure::runtime(
+fn no_choice_matched() -> RuntimeError {
+    RuntimeError(
         "Failed to transition out of the state. The state does not point to a next state.".into(),
     )
 }
 
 /// InputPath。`null` なら `{}`。
-fn input_of(state: &State, input: &Value, context: &Value) -> Result<Value, Failure> {
+fn input_of(state: &State, input: &Value, context: &Value) -> Result<Value, RuntimeError> {
     select(&state.input_path, input, context)
 }
 
 /// OutputPath。`null` なら `{}`。
-fn output_of(state: &State, output: Value, context: &Value) -> Result<Value, Failure> {
+fn output_of(state: &State, output: Value, context: &Value) -> Result<Value, RuntimeError> {
     select(&state.output_path, &output, context)
 }
 
-fn select(path: &Option<Path>, value: &Value, context: &Value) -> Result<Value, Failure> {
+fn select(path: &Option<Path>, value: &Value, context: &Value) -> Result<Value, RuntimeError> {
     match path {
-        Some(path) => path.select(value, context).map_err(Failure::runtime),
+        Some(path) => path.select(value, context).map_err(RuntimeError),
         None => Ok(json!({})),
     }
 }
@@ -304,9 +349,9 @@ fn finish(
     input: &Value,
     result: Value,
     context: &Value,
-) -> Result<Value, Failure> {
+) -> Result<Value, RuntimeError> {
     let selected = match result_selector {
-        Some(template) => render_template(template, &result, context).map_err(Failure::runtime)?,
+        Some(template) => render_template(template, &result, context).map_err(RuntimeError)?,
         None => result,
     };
     let merged = apply_result_path(result_path, input.clone(), selected)?;
@@ -314,9 +359,13 @@ fn finish(
 }
 
 /// ResultPath。`null` なら結果を捨てて入力をそのまま渡す。
-fn apply_result_path(path: &Option<Path>, input: Value, result: Value) -> Result<Value, Failure> {
+fn apply_result_path(
+    path: &Option<Path>,
+    input: Value,
+    result: Value,
+) -> Result<Value, RuntimeError> {
     match path {
-        Some(path) => path.assign(input, result).map_err(Failure::runtime),
+        Some(path) => path.assign(input, result).map_err(RuntimeError),
         None => Ok(input),
     }
 }
@@ -379,5 +428,19 @@ mod tests {
         })
         .await
         .expect("Wait に入らずに終わる");
+    }
+
+    /// DISTRIBUTED の Map の子の `Cause`（stderr に出る）。履歴が無いので、番号は出さない。
+    #[test]
+    fn 履歴の無い子の_cause_には番号が無い() {
+        let mut trail = Trail::silent();
+        let entered = trail.record_at(0, Body::state_entered("Pass", "A", &Value::Null));
+        let Terminal::Failed { error, cause } =
+            Halt::Runtime(RuntimeError("why".into())).locate("A", entered);
+        assert_eq!(error.as_deref(), Some(RUNTIME));
+        assert_eq!(
+            cause.as_deref(),
+            Some("An error occurred while executing the state 'A'. why")
+        );
     }
 }

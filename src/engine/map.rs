@@ -16,7 +16,7 @@ use crate::history::Body;
 
 use super::retry::{Outcome, Retries, catch};
 use super::trail::Trail;
-use super::{Failure, RUNTIME, Run, Terminal, finish, input_of, walk};
+use super::{Failure, Halt, RUNTIME, Run, RuntimeError, Terminal, finish, input_of, walk};
 
 /// ItemsPath の先が無い。外側の Parallel でも Map 自身の Catch でも拾えない（2026-12-22 実測）。
 const REFERENCE_PATH_CONFLICT: &str = "States.ReferencePathConflict";
@@ -33,7 +33,7 @@ pub(super) async fn run_map(
     name: &str,
     entered_ms: i64,
     input: &Value,
-) -> Result<Outcome, Terminal> {
+) -> Result<Outcome, Halt> {
     let effective = input_of(state, input, &run.context.object(name, entered_ms, 0))?;
     let mut retries = Retries::new(&map.retry);
 
@@ -51,7 +51,7 @@ pub(super) async fn run_map(
                 // INLINE の子のこれらのエラーは、Retry・Catch を見ずに実行ごと失敗させる（States.Runtime は 2026-12-22 実測。
                 // 入れ子の Map の ItemsPath を外側の Map で拾うかは未実測で、Parallel で拾えなかったことに合わせた）。
                 if matches!(error.as_deref(), Some(RUNTIME | REFERENCE_PATH_CONFLICT)) {
-                    return Err(Terminal::Failed { error, cause });
+                    return Err(Halt::Failed(Terminal::Failed { error, cause }));
                 }
                 let failure = Failure {
                     error: error.clone().unwrap_or_default(),
@@ -63,21 +63,22 @@ pub(super) async fn run_map(
             }
         }
     };
-    catch(&map.catch, failure, input).map_err(|terminal| match terminal {
+    catch(&map.catch, failure, input).map_err(|halt| match halt {
         // `Error` の無い Fail は、拾われなければ無いまま返す。
-        Terminal::Failed {
+        Halt::Failed(Terminal::Failed {
             error: Some(text),
             cause,
-        } if text.is_empty() => Terminal::Failed { error, cause },
+        }) if text.is_empty() => Halt::Failed(Terminal::Failed { error, cause }),
         other => other,
     })
 }
 
 /// 子の入力。`ItemSelector` があればその結果、無ければ要素そのもの。
-fn child_inputs(map: &MapState, input: &Value, context: &Value) -> Result<Vec<Value>, Failure> {
+fn child_inputs(map: &MapState, input: &Value, context: &Value) -> Result<Vec<Value>, Halt> {
     let items = map.items(input, context).map_err(|error| match error {
         ItemsError::Missing(cause) => Failure::with_cause(REFERENCE_PATH_CONFLICT, cause),
-        ItemsError::NotItems(cause) => Failure::runtime(cause),
+        // States.Runtime でも、これにだけは前置きが付かない（2026-12-22 実測）ので、RuntimeError にしない。
+        ItemsError::NotItems(cause) => Failure::with_cause(RUNTIME, cause),
     })?;
     let Some(selector) = &map.item_selector else {
         return Ok(items);
@@ -92,7 +93,7 @@ fn child_inputs(map: &MapState, input: &Value, context: &Value) -> Result<Vec<Va
             if map.mode == Mode::Distributed {
                 context["Map"]["Item"]["Source"] = json!("STATE_DATA");
             }
-            render_template(selector, input, &context).map_err(Failure::runtime)
+            render_template(selector, input, &context).map_err(|cause| RuntimeError(cause).into())
         })
         .collect()
 }
@@ -143,7 +144,8 @@ async fn run_children(
                 results[index] = output;
                 if map.mode == Mode::Inline {
                     previous = child.last;
-                    trail.last = child.record(Body::map_iteration("Succeeded", name, index));
+                    child.record(Body::map_iteration("Succeeded", name, index));
+                    trail.last = child.last;
                 }
                 // 待ちの無い子が続いても、TimeoutSeconds と StopExecution が効くように譲る。
                 tokio::task::yield_now().await;

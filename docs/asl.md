@@ -77,7 +77,8 @@ A Map state runs its `ItemProcessor` once per item. `ProcessorConfig` selects on
 - `$$.State` inside a child is the state of the child, and there is no `$$.Map`.
 - In `DISTRIBUTED` mode a child is not visible through the API: `DescribeExecution` does not find it. As on the real service, its
   error is not in the result of the Map state. sfn-local writes it to stderr:
-  `sfn-local: child 0 of the Map state 'M' failed: <error>: <cause>`.
+  `sfn-local: child 0 of the Map state 'M' failed: <error>: <cause>`. The history of a child is not kept, so a `States.Runtime` there
+  names the state without an event id.
 - If `ItemsPath` does not resolve, the execution fails with `States.ReferencePathConflict`. If its value is not of a type in the table
   above, it fails with `States.Runtime`. `Catch` does not match either of them.
 - If a child in `INLINE` mode ends with a `Fail` state that has no `Error` and no `Cause`, `Catch` receives `{"Error": null, "Cause": null}`.
@@ -135,6 +136,16 @@ definition is loaded. So are filters in `InputPath` and `OutputPath`, which the 
 ### Path errors
 
 A path that does not resolve at runtime fails the execution with `States.Runtime`, which `Retry` and `Catch` do not match.
+
+As on the real service, the `cause` of a `States.Runtime` starts with the name of the state and the `id` of its `...StateEntered`
+event in the [history](api.md#getexecutionhistory):
+
+```
+An error occurred while executing the state 'A' (entered at the event id #2). Invalid path '$.a' : No results for path: $['a']
+```
+
+For a child of an `INLINE` Map they are those of the state inside the child. An `ItemsPath` that points to a value of the wrong type
+gives a `cause` without this prefix, and so does a `Fail` state or a Lambda function that uses the error name `States.Runtime`.
 
 One exception: in `Parameters`, `ResultSelector` and `ItemSelector`, a path ending with an index past the end of an array (`$.a[0]` when `a`
 is `[]`) gives `null`. If `a` is not an array, it is still an error.

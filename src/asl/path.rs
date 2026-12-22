@@ -100,9 +100,25 @@ impl Path {
 
     /// `find` と同じ値を取り出す。無ければ実行時エラーの文言。
     pub fn select(&self, input: &Value, context: &Value) -> Result<Value, String> {
-        self.find(input, context)
-            .cloned()
-            .ok_or_else(|| format!("Invalid path '{}': No results", self.text))
+        self.find(input, context).cloned().ok_or_else(|| {
+            let normalized = self.normalized();
+            format!(
+                "Invalid path '{}' : No results for path: {normalized}",
+                self.text
+            )
+        })
+    }
+
+    /// `$['a'][0]` の形に直したパス。実測（2026-12-22）は `$.a` の 1 段だけで、深いパス・添字・`$$` は未実測。
+    fn normalized(&self) -> String {
+        let mut text = String::from(if self.context { "$$" } else { "$" });
+        for segment in &self.segments {
+            text += &match segment {
+                Segment::Field(name) => format!("['{name}']"),
+                Segment::Index(index) => format!("[{index}]"),
+            };
+        }
+        text
     }
 
     /// 最後の添字が配列の範囲の外を指しているか（配列でない値の添字は含まない）。
@@ -323,7 +339,17 @@ mod tests {
         assert_eq!(get("$.a.b[1].c").unwrap(), json!("x"));
         assert_eq!(get("$['d e']").unwrap(), json!(1));
         assert_eq!(get("$$.Execution.Name").unwrap(), json!("run"));
-        assert!(get("$.missing").is_err());
+        for (path, normalized) in [
+            // 2026-12-22 実測は 1 段のパスだけ。
+            ("$.missing", "$['missing']"),
+            ("$.a.x[0]", "$['a']['x'][0]"),
+            ("$$.x", "$$['x']"),
+        ] {
+            assert_eq!(
+                get(path).unwrap_err(),
+                format!("Invalid path '{path}' : No results for path: {normalized}")
+            );
+        }
     }
 
     #[test]

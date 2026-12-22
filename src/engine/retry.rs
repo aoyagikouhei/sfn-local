@@ -5,7 +5,7 @@ use serde_json::Value;
 use crate::asl::definition::State;
 use crate::asl::task::{Catcher, Retrier};
 
-use super::{Failure, RUNTIME, Run, Terminal, apply_result_path};
+use super::{Failure, Halt, RUNTIME, Run, apply_result_path};
 
 pub(super) const TIMEOUT: &str = "States.Timeout";
 
@@ -62,7 +62,7 @@ pub(super) fn catch(
     catchers: &[Catcher],
     failure: Failure,
     input: &Value,
-) -> Result<Outcome, Terminal> {
+) -> Result<Outcome, Halt> {
     match find_catcher(catchers, &failure.error) {
         Some(catcher) => {
             let merged =

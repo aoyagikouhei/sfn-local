@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{FakeLambda, Harness, LambdaReply};
+use common::{FakeLambda, Harness, LambdaReply, located};
 use serde_json::{Value, json};
 
 /// Choice の `C` から、`A`・`B`・`Z` のどれかへ進んで終わる定義。どこへ進んだかは出力の `went` に入る。
@@ -147,11 +147,15 @@ async fn どれにも合わず_default_も無ければ_states_runtime_で失敗�
         .run("example", definition, json!({"status": "RUNNING"}))
         .await;
     assert_eq!(described["status"], "FAILED");
-    // 2026-12-22 実測。`States.NoChoiceMatched` ではない。本物の cause はこの前に前置きが付く（sfn-local は付けない）。
+    // 2026-12-22 実測。`States.NoChoiceMatched` ではない。
     assert_eq!(described["error"], "States.Runtime");
     assert_eq!(
         described["cause"],
-        "Failed to transition out of the state. The state does not point to a next state."
+        located(
+            "C",
+            2,
+            "Failed to transition out of the state. The state does not point to a next state."
+        )
     );
 }
 
@@ -171,7 +175,11 @@ async fn string_equals_の_variable_が解決できなければ_default_があ�
         assert_eq!(described["error"], "States.Runtime");
         assert_eq!(
             described["cause"],
-            "Invalid path '$.status[0]': The choice state's condition path references an invalid value."
+            located(
+                "C",
+                2,
+                "Invalid path '$.status[0]': The choice state's condition path references an invalid value."
+            )
         );
     }
 }

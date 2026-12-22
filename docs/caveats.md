@@ -20,9 +20,8 @@ Known differences from the real Step Functions.
   - `$$.State.RetryCount` does not exist in a `Pass` state on the real service, and `$$.Execution.RedriveCount` does not
     exist in sfn-local;
   - when the input passes through unchanged (for example `Wait` or `Succeed`), the real `output` keeps the spaces of the
-    input string, while sfn-local always writes JSON without spaces;
-  - the cause for an unresolved `InputPath` or `OutputPath` is `Invalid path '$.a' : No results for path: $['a']` on the real
-    service and `Invalid path '$.a': No results` in sfn-local.
+    input string, while sfn-local always writes JSON without spaces. The `cause` of `States.Runtime` differs in the same way where
+    it prints the input or a value from it.
 - Measured on the real service on 2026-12-22 and still different in sfn-local:
   - `StopExecution` checks the execution ARN as the real service does, but `DescribeExecution` in sfn-local is less strict (the real
     `DescribeExecution` was not measured). For `StopExecution`, `InvalidArn` says what is wrong (`Resource type not valid in this
@@ -39,9 +38,13 @@ Known differences from the real Step Functions.
   `CreateStateMachine` validation order and messages, `SerializationException` for a body that is not JSON,
   `UnknownOperationException`, the Lambda error names for non-function failures (`Lambda.ServiceException`,
   `Lambda.SdkClientException`), and not applying `OutputPath` when a `Catch` transitions.
-- The `cause` of `States.Runtime` has no `An error occurred while executing the state '<name>' (entered at the event id #<n>).`
-  prefix ([#28](https://github.com/aoyagikouhei/sfn-local/issues/28)). Where it prints the input or a value from it, it does so
-  without spaces.
+- Not measured for the `cause` of `States.Runtime`:
+  - whether it starts with the [prefix](asl.md#path-errors) when `ResultSelector`, `ItemSelector` or `ResultPath` (also the one in a
+    `Catch`) fails, or when `FunctionName` is not a string. sfn-local adds it, because the only errors measured without it are those
+    of `ItemsPath`. The text after the prefix is sfn-local's own for `ResultPath` and `FunctionName`;
+  - an unresolved `InputPath` or `OutputPath` with more than one step, an index or `$$`. For `$.a.b[0]` sfn-local writes
+    `Invalid path '$.a.b[0]' : No results for path: $['a']['b'][0]`, and `$$['a']` for `$$.a`;
+  - a `Fail` state or a function that itself uses the error name `States.Runtime`. sfn-local leaves its `cause` as it is.
 - An index past the end of an array was measured only for `$.a[0]` on `[]` in `Parameters`. sfn-local also gives `null` for a
   non-empty array and in `ResultSelector` and `ItemSelector`, and fails when the path goes on after that index (`$.a[0].b`) or is used in
   `InputPath`, `OutputPath`, `ErrorPath`, `CausePath`, a `StringEquals` `Variable` or the argument of `States.JsonToString`.

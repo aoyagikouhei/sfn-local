@@ -162,7 +162,7 @@ JSON の型の誤り。
 |---|---|
 | Fail ステート | `1←0 ExecutionStarted`、`2←0 FailStateEntered`、`3←2 ExecutionFailed`（`FailStateExited` は無い） |
 | ステートの中の `States.Runtime`（パスが解決しない、Choice の不一致など） | `…StateEntered` のすぐ後に `ExecutionFailed` |
-| Task の `Parameters` が解決しない | 同じ（`TaskScheduled` は出ない） |
+| Task の `Parameters` が解決しない | 同じ（`TaskScheduled` は出ない）。`cause` には前置きが付く |
 | 実行の時間切れ、Wait の途中 | `2←0 WaitStateEntered`、`3←0 ExecutionTimedOut` |
 | 実行の時間切れ、Task の途中 | `…`、`4←3 TaskStarted`、`5←0 ExecutionTimedOut` |
 
