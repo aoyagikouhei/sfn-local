@@ -30,6 +30,7 @@ use self::wait::run_wait;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
     pub error: String,
+    /// Task の時間切れだけが `None`。
     pub cause: Option<String>,
 }
 
@@ -50,13 +51,9 @@ impl Failure {
         Self::with_cause(RUNTIME, cause)
     }
 
-    /// Catch が ResultPath に渡すエラーの object。
+    /// Catch が ResultPath に渡すエラーの object。`cause` が無ければ空文字列を渡す（2026-12-22 実測）。
     fn to_output(&self) -> Value {
-        let mut output = json!({ "Error": self.error });
-        if let Some(cause) = &self.cause {
-            output["Cause"] = Value::String(cause.clone());
-        }
-        output
+        json!({ "Error": self.error, "Cause": self.cause.as_deref().unwrap_or_default() })
     }
 }
 

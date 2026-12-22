@@ -2,7 +2,7 @@
 //! 署名はしない。宛先は `SFN_LOCAL_LAMBDA_ENDPOINT`（cargo lambda watch、LocalStack など）。
 //!
 //! 応答の読み方:
-//! - 2xx で `X-Amz-Function-Error` がある → 関数のエラー。`error` は本文の `errorType`、`cause` は本文そのもの。
+//! - 2xx で `X-Amz-Function-Error` がある → 関数のエラー。`error` は本文の `errorType`、`cause` は本文（`CauseText`）。
 //! - 2xx でヘッダが無い → 成功（本文は覗かない。`{"error": ...}` を返しても成功のまま）。
 //! - 2xx 以外で本文に `errorType` がある → 関数のエラー。本物の Lambda は関数のエラーを 200 で返すが、
 //!   cargo lambda watch は 500 とヘッダ無しで返す（2026-09-08 実測）ので、同じものとして読む。
@@ -28,6 +28,24 @@ pub struct Lambda {
     /// 関数名の読み替え（定義の中の名前 → ローカルの名前）。
     function_map: BTreeMap<String, String>,
     client: reqwest::Client,
+}
+
+/// 関数の失敗の `cause` に、本文をどう書くか（2026-12-22 実測）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CauseText {
+    /// 空白の無い JSON に詰め直す（`lambda:invoke`）。
+    Compact,
+    /// Lambda が返した本文のまま（関数の ARN を直に書いた Task）。
+    AsReturned,
+}
+
+impl CauseText {
+    fn write(self, body: &str) -> String {
+        match (self, serde_json::from_str::<Value>(body)) {
+            (Self::Compact, Ok(value)) => value.to_string(),
+            _ => body.to_string(),
+        }
+    }
 }
 
 /// 成功した呼び出し。
@@ -59,6 +77,7 @@ impl Lambda {
         function: &str,
         payload: Option<&Value>,
         invocation_type: Option<&str>,
+        cause_text: CauseText,
     ) -> Result<Invocation, Failure> {
         let Some(endpoint) = &self.endpoint else {
             return Err(Failure::new(
@@ -112,8 +131,10 @@ impl Lambda {
 
         if status.is_success() {
             if function_error {
-                return Err(function_failure(&body)
-                    .unwrap_or_else(|| Failure::with_cause("Lambda.Unknown", body)));
+                // `errorType` の無い本文は未実測で、ある本文と同じに詰め直す。
+                return Err(function_failure(&body, cause_text).unwrap_or_else(|| {
+                    Failure::with_cause("Lambda.Unknown", cause_text.write(&body))
+                }));
             }
             // 非同期呼び出し（`Event`）は 202 と空の本文。JSON でない本文は文字列として渡す。
             let payload = serde_json::from_str(&body).unwrap_or(Value::String(body));
@@ -124,7 +145,7 @@ impl Lambda {
             });
         }
 
-        if let Some(failure) = function_failure(&body) {
+        if let Some(failure) = function_failure(&body, cause_text) {
             return Err(failure);
         }
         let error = match error_type_header {
@@ -143,14 +164,14 @@ impl Lambda {
     }
 }
 
-/// 本文が `errorType` を持つ JSON なら関数のエラー。`cause` は本文そのもの（JSON 文字列）。
-fn function_failure(body: &str) -> Option<Failure> {
+/// 本文が `errorType` を持つ JSON なら関数のエラー。`cause` は本文（JSON 文字列）。
+fn function_failure(body: &str, cause_text: CauseText) -> Option<Failure> {
     let value: Value = serde_json::from_str(body).ok()?;
     let error_type = value.get("errorType")?.as_str()?;
     if error_type.is_empty() {
         return None;
     }
-    Some(Failure::with_cause(error_type, body.to_string()))
+    Some(Failure::with_cause(error_type, cause_text.write(body)))
 }
 
 /// 関数名と修飾子（バージョンかエイリアス）。
@@ -200,10 +221,11 @@ mod tests {
 
     #[test]
     fn error_type_が空か文字列でなければ関数のエラーとは読まない() {
-        assert!(function_failure(r#"{"errorType":""}"#).is_none());
-        assert!(function_failure(r#"{"errorType":1}"#).is_none());
-        assert!(function_failure(r#"{"detail":"missing function"}"#).is_none());
-        let failure = function_failure(r#"{"errorType":"Boom","errorMessage":"x"}"#).unwrap();
+        let read = |body| function_failure(body, CauseText::AsReturned);
+        assert!(read(r#"{"errorType":""}"#).is_none());
+        assert!(read(r#"{"errorType":1}"#).is_none());
+        assert!(read(r#"{"detail":"missing function"}"#).is_none());
+        let failure = read(r#"{"errorType":"Boom","errorMessage":"x"}"#).unwrap();
         assert_eq!(failure.error, "Boom");
         assert_eq!(
             failure.cause.as_deref(),
