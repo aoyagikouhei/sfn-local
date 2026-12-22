@@ -70,4 +70,6 @@ Start from `Config::default()` and assign the fields you need. The fields are th
 fixed port (`0.0.0.0:8083`), so set `bind_address` to `127.0.0.1:0` when tests run in parallel. `Config` is
 `#[non_exhaustive]`: new settings do not break this code.
 
+To test a definition with long waits, set `wait_time_scale` (see [Wait time scale](configuration.md#wait-time-scale)).
+
 `Config::from_env()` reads the environment variables like the binary does.

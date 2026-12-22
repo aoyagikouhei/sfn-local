@@ -4,7 +4,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::Harness;
+use common::{Harness, elapsed};
 use serde_json::{Value, json};
 
 fn wait_state(fields: Value) -> Value {
@@ -14,10 +14,6 @@ fn wait_state(fields: Value) -> Value {
         .unwrap()
         .extend(fields.as_object().unwrap().clone());
     json!({"StartAt": "A", "States": {"A": state}})
-}
-
-fn elapsed(described: &Value) -> f64 {
-    described["stopDate"].as_f64().unwrap() - described["startDate"].as_f64().unwrap()
 }
 
 #[tokio::test]

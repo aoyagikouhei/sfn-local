@@ -53,7 +53,7 @@ pub(super) async fn run_map(
                     error: error.clone().unwrap_or_default(),
                     cause,
                 };
-                if !retries.wait(&failure).await {
+                if !retries.wait(run, &failure).await {
                     break (failure, error);
                 }
             }
@@ -152,6 +152,7 @@ fn child<'a>(
                 let run = Run {
                     lambda: run.lambda,
                     context: run.context.child(label, input.clone()),
+                    wait_time_scale: run.wait_time_scale,
                 };
                 walk(&run, &map.processor, input).await
             }

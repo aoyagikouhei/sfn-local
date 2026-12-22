@@ -38,7 +38,8 @@ So is any field a Choice state cannot have, such as `Next`, `Retry` or `ResultPa
 
 ### Wait
 
-A Wait state really waits, then passes its input on. It must have exactly one of these fields:
+A Wait state really waits, then passes its input on. To make the waits shorter, see
+[Wait time scale](configuration.md#wait-time-scale). It must have exactly one of these fields:
 
 | Field | Value |
 |---|---|
