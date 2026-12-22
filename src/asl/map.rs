@@ -1,4 +1,4 @@
-//! Map ステートの定義の読み込みと、要素の取り出し。対応するのは DISTRIBUTED で STANDARD の子だけ。
+//! Map ステートの定義の読み込みと、要素の取り出し。対応するのは INLINE と、DISTRIBUTED で STANDARD の子。
 
 use serde_json::{Map, Value, json};
 
@@ -9,13 +9,26 @@ use super::fields::{
 use super::path::Path;
 use super::task::{Catcher, Retrier, catchers, retriers};
 
+/// INLINE で同時に動く子の数の上限（AWS の文書の値。未実測）。
+const INLINE_MAX_CONCURRENCY: usize = 40;
+
+/// 子の動かし方（`ProcessorConfig.Mode`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// 子は親の実行の一部。
+    Inline,
+    /// 子は別の実行。
+    Distributed,
+}
+
 #[derive(Debug, Clone)]
 pub struct MapState {
+    pub mode: Mode,
     items_path: Path,
     pub item_selector: Option<Value>,
-    /// 同時に動く子の数の上限。`None` は上限なし（本物は 10,000）。
+    /// 同時に動く子の数の上限。`None` は上限なし（DISTRIBUTED だけ。本物は 10,000）。
     pub max_concurrency: Option<usize>,
-    /// 子の実行がたどるステート。
+    /// 子がたどるステート。
     pub processor: Flow,
     pub result_selector: Option<Value>,
     pub result_path: Option<Path>,
@@ -28,24 +41,30 @@ pub struct MapState {
 pub enum ItemsError {
     /// 先が無い（`States.ReferencePathConflict`）。
     Missing(String),
-    /// 配列でも object でもない（`States.Runtime`）。
+    /// 配列でない（`States.Runtime`）。DISTRIBUTED では object もよい。
     NotItems(String),
 }
 
 impl MapState {
-    /// Map の要素。object は `{"Key", "Value"}` の配列にする。2026-12-22 実測。
+    /// Map の要素。object は、DISTRIBUTED なら `{"Key", "Value"}` の配列にし、INLINE なら断る。2026-12-22 実測。
     /// 「無い」の文言は、1 段のパス（`$.a`）だけを測った。深いパスで何が出るかは未実測。
     pub fn items(&self, input: &Value, context: &Value) -> Result<Vec<Value>, ItemsError> {
         let text = self.items_path.text();
         match self.items_path.find(input, context) {
             Some(Value::Array(items)) => Ok(items.clone()),
-            Some(Value::Object(map)) => Ok(map
+            Some(Value::Object(map)) if self.mode == Mode::Distributed => Ok(map
                 .iter()
                 .map(|(key, value)| json!({"Key": key, "Value": value}))
                 .collect()),
-            Some(_) => Err(ItemsError::NotItems(format!(
-                "Reference path \"{text}\" must point to array or object."
-            ))),
+            Some(_) => {
+                let expected = match self.mode {
+                    Mode::Inline => "array",
+                    Mode::Distributed => "array or object",
+                };
+                Err(ItemsError::NotItems(format!(
+                    "Reference path \"{text}\" must point to {expected}."
+                )))
+            }
             None => {
                 let step = text.trim_start_matches('$').trim_start_matches('.');
                 let root = self.items_path.root(input, context);
@@ -62,8 +81,7 @@ pub(super) fn parse_map(raw: &Map<String, Value>, pointer: &str) -> Result<MapSt
         match field.as_str() {
             "Type" | "Comment" | "QueryLanguage" | "InputPath" | "ItemsPath" | "ItemSelector"
             | "MaxConcurrency" | "ItemProcessor" | "ResultSelector" | "ResultPath"
-            | "OutputPath" | "Retry" | "Catch" | "Next" | "End" => {}
-            // `Iterator` と `Parameters` は、`ItemProcessor` と `ItemSelector` の旧い書き方。
+            | "OutputPath" | "Retry" | "Catch" | "Next" | "End" | "Iterator" | "Parameters" => {}
             "ItemReader"
             | "ItemBatcher"
             | "ResultWriter"
@@ -72,20 +90,39 @@ pub(super) fn parse_map(raw: &Map<String, Value>, pointer: &str) -> Result<MapSt
             | "ToleratedFailureCount"
             | "ToleratedFailureCountPath"
             | "ToleratedFailurePercentage"
-            | "ToleratedFailurePercentagePath"
-            | "Iterator"
-            | "Parameters" => return Err(unsupported(&format!("the field '{field}'"), pointer)),
+            | "ToleratedFailurePercentagePath" => {
+                return Err(unsupported(&format!("the field '{field}'"), pointer));
+            }
             _ => return Err(unknown_field(field, pointer)),
+        }
+    }
+    let processor_field = renamed(raw, "ItemProcessor", "Iterator", pointer)?;
+    let selector_field = renamed(raw, "ItemSelector", "Parameters", pointer)?;
+    let (mode, processor) = parse_processor(raw, processor_field, pointer)?;
+    if mode == Mode::Distributed {
+        // 旧い書き方は INLINE だけで受ける。本物が DISTRIBUTED で受けるかは未実測。
+        for field in ["Iterator", "Parameters"] {
+            if raw.contains_key(field) {
+                return Err(unsupported(&format!("the field '{field}'"), pointer));
+            }
         }
     }
     let items_path = optional_str(raw, "ItemsPath", pointer)?.unwrap_or_else(|| "$".into());
     let max_concurrency = optional_u64(raw, "MaxConcurrency", pointer)?.unwrap_or(0);
+    let max_concurrency = usize::try_from(max_concurrency).ok().filter(|max| *max > 0);
     Ok(MapState {
+        mode,
         items_path: Path::parse(&items_path)
             .map_err(|e| format!("{}: {e} at {pointer}/ItemsPath", prefix(&e)))?,
-        item_selector: template(raw, "ItemSelector", pointer)?,
-        max_concurrency: usize::try_from(max_concurrency).ok().filter(|max| *max > 0),
-        processor: parse_processor(raw, pointer)?,
+        item_selector: template(raw, selector_field, pointer)?,
+        max_concurrency: match mode {
+            // 40 より大きい値を書いたときの本物の動きは未実測。
+            Mode::Inline => Some(max_concurrency.map_or(INLINE_MAX_CONCURRENCY, |max| {
+                max.min(INLINE_MAX_CONCURRENCY)
+            })),
+            Mode::Distributed => max_concurrency,
+        },
+        processor,
         result_selector: template(raw, "ResultSelector", pointer)?,
         result_path: result_path(raw, pointer)?,
         retry: retriers(raw, pointer)?,
@@ -93,27 +130,48 @@ pub(super) fn parse_map(raw: &Map<String, Value>, pointer: &str) -> Result<MapSt
     })
 }
 
-fn parse_processor(raw: &Map<String, Value>, pointer: &str) -> Result<Flow, String> {
-    let Some(Value::Object(raw)) = raw.get("ItemProcessor") else {
+/// 名前の変わったフィールドの、定義に書いてある方の名前。両方を書いた定義は断る（本物の文言は未実測）。
+fn renamed(
+    raw: &Map<String, Value>,
+    new: &'static str,
+    old: &'static str,
+    pointer: &str,
+) -> Result<&'static str, String> {
+    match (raw.contains_key(new), raw.contains_key(old)) {
+        (true, true) => Err(schema(
+            &format!("'{new}' and '{old}' must not be used together"),
+            pointer,
+        )),
+        (false, true) => Ok(old),
+        (_, false) => Ok(new),
+    }
+}
+
+fn parse_processor(
+    raw: &Map<String, Value>,
+    field: &str,
+    pointer: &str,
+) -> Result<(Mode, Flow), String> {
+    let Some(Value::Object(raw)) = raw.get(field) else {
         return Err(schema(
-            "the field 'ItemProcessor' is required and must be an object",
+            &format!("the field '{field}' is required and must be an object"),
             pointer,
         ));
     };
-    let pointer = format!("{pointer}/ItemProcessor");
+    let pointer = format!("{pointer}/{field}");
     let known = ["ProcessorConfig", "StartAt", "States", "Comment"];
     if let Some(field) = raw.keys().find(|field| !known.contains(&field.as_str())) {
         return Err(unknown_field(field, &pointer));
     }
-    check_config(
+    let mode = parse_mode(
         raw.get("ProcessorConfig"),
         &format!("{pointer}/ProcessorConfig"),
     )?;
-    parse_flow(raw, &pointer)
+    Ok((mode, parse_flow(raw, &pointer)?))
 }
 
-/// DISTRIBUTED で STANDARD の子だけを通す。`Mode` の既定は INLINE（ASL の仕様）。
-fn check_config(config: Option<&Value>, pointer: &str) -> Result<(), String> {
+/// `Mode` の既定は INLINE（AWS の文書）。DISTRIBUTED は STANDARD の子だけを通す。
+fn parse_mode(config: Option<&Value>, pointer: &str) -> Result<Mode, String> {
     let empty = Map::new();
     let config = match config {
         None => &empty,
@@ -123,11 +181,15 @@ fn check_config(config: Option<&Value>, pointer: &str) -> Result<(), String> {
     let mode = optional_str(config, "Mode", pointer)?;
     match mode.as_deref() {
         Some("DISTRIBUTED") => {}
-        None | Some("INLINE") => return Err(unsupported("a Map state in INLINE mode", pointer)),
+        // `ExecutionType` は DISTRIBUTED のもの。INLINE に書いたときの本物の動きは未実測なので、黙って無視しない。
+        None | Some("INLINE") if config.contains_key("ExecutionType") => {
+            return Err(unsupported("'ExecutionType' in INLINE mode", pointer));
+        }
+        None | Some("INLINE") => return Ok(Mode::Inline),
         Some(other) => return Err(schema(&format!("unknown 'Mode' '{other}'"), pointer)),
     }
     match required_str(config, "ExecutionType", pointer)?.as_str() {
-        "STANDARD" => Ok(()),
+        "STANDARD" => Ok(Mode::Distributed),
         "EXPRESS" => Err(unsupported("the execution type 'EXPRESS'", pointer)),
         other => Err(schema(
             &format!("unknown 'ExecutionType' '{other}'"),
@@ -175,7 +237,6 @@ mod tests {
             "ToleratedFailureCountPath",
             "ToleratedFailurePercentage",
             "ToleratedFailurePercentagePath",
-            "Iterator",
             "Parameters",
             "Items",
         ] {
@@ -207,6 +268,12 @@ mod tests {
             ),
             (
                 map,
+                "Iterator",
+                json!({"StartAt": "B", "States": {"B": {"Type": "Succeed"}}}),
+                "'ItemProcessor' and 'Iterator' must not be used together at /States/M",
+            ),
+            (
+                map,
                 "MaxConcurrency",
                 json!(-1),
                 "'MaxConcurrency' must be a non-negative integer",
@@ -232,14 +299,14 @@ mod tests {
             (
                 processor,
                 "ProcessorConfig",
-                json!({}),
-                "UNSUPPORTED_BY_SFN_LOCAL: a Map state in INLINE mode",
+                json!({"ExecutionType": "STANDARD"}),
+                "UNSUPPORTED_BY_SFN_LOCAL: 'ExecutionType' in INLINE mode",
             ),
             (
                 processor,
                 "ProcessorConfig",
-                json!({"Mode": "INLINE"}),
-                "UNSUPPORTED_BY_SFN_LOCAL: a Map state in INLINE mode",
+                json!({"Mode": "INLINE", "ExecutionType": "STANDARD"}),
+                "UNSUPPORTED_BY_SFN_LOCAL: 'ExecutionType' in INLINE mode",
             ),
             (
                 processor,
@@ -294,6 +361,63 @@ mod tests {
             let error = error(&[(at, field, value.clone())]);
             assert!(error.contains(expected), "{field}: {value}: {error}");
         }
+    }
+
+    /// Map のステートを丸ごと書いて読む。
+    fn read(fields: Value) -> Result<MapState, String> {
+        parse_map(fields.as_object().unwrap(), "/States/M")
+    }
+
+    fn flow() -> Value {
+        json!({"StartAt": "A", "States": {"A": {"Type": "Pass", "End": true}}})
+    }
+
+    #[test]
+    fn inline_の上限は_40() {
+        for (max, expected) in [
+            (None, 40),
+            (Some(0), 40),
+            (Some(1), 1),
+            (Some(40), 40),
+            (Some(41), 40),
+        ] {
+            let mut fields = json!({"ItemProcessor": flow()});
+            if let Some(max) = max {
+                fields["MaxConcurrency"] = json!(max);
+            }
+            let map = read(fields).unwrap();
+            assert_eq!(map.mode, Mode::Inline);
+            assert_eq!(map.max_concurrency, Some(expected), "{max:?}");
+        }
+    }
+
+    #[test]
+    fn 旧い書き方は_inline_だけで受け_新しい書き方と一緒には書けない() {
+        let map = read(json!({"Iterator": flow(), "Parameters": {"a": 1}})).unwrap();
+        assert_eq!(map.item_selector, Some(json!({"a": 1})));
+
+        let error = read(json!({"ItemProcessor": flow(), "ItemSelector": {}, "Parameters": {}}))
+            .unwrap_err();
+        assert_eq!(
+            error,
+            "SCHEMA_VALIDATION_FAILED: 'ItemSelector' and 'Parameters' must not be used together at /States/M"
+        );
+
+        let mut distributed = flow();
+        distributed["ProcessorConfig"] =
+            json!({"Mode": "DISTRIBUTED", "ExecutionType": "STANDARD"});
+        let error = read(json!({"Iterator": distributed})).unwrap_err();
+        assert_eq!(
+            error,
+            "UNSUPPORTED_BY_SFN_LOCAL: the field 'Iterator' is not supported by sfn-local yet at /States/M"
+        );
+
+        // 位置には、書いてある方の名前が出る。
+        let error = read(json!({"Iterator": {"States": {}}})).unwrap_err();
+        assert!(
+            error.ends_with("'StartAt' is required at /States/M/Iterator"),
+            "{error}"
+        );
     }
 
     #[test]
