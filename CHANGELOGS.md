@@ -28,3 +28,4 @@
 - Add the intrinsic function `States.JsonToString` in `Parameters`, `ResultSelector`, `ErrorPath` and `CausePath` ([docs/asl.md](docs/asl.md#statesjsontostring)).
 - When a `$$` path in `Parameters` or `ResultSelector` does not resolve, the `cause` shows the context object instead of the input, as on the real service.
 - Add `ListExecutions` with `statusFilter` and paging, newest first ([docs/api.md](docs/api.md#listexecutions)).
+- Match the real filter: only a number gives the type error (`null`, a boolean, an object or an array just does not match), and a path before the filter that breaks at a `null` or a string fails instead of giving `[]` ([docs/asl.md](docs/asl.md#filters)).

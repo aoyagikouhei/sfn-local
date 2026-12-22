@@ -111,6 +111,28 @@ impl Path {
             .is_some_and(|items| *index >= items.len())
     }
 
+    /// たどれない値（object でない値のフィールド、配列でない値の添字）で切れているか。
+    /// フィールドが無い、添字が範囲の外、最後まで見つかるときは `false`。
+    ///
+    /// 実測（2026-12-22）はフィルタの手前の `$.a.b` で `a` が無い・`null`・文字列の 3 つだけ。
+    /// 数値・真偽値・配列で切れるときと、添字を含むパスは未実測で、同じ扱いとみなした。
+    pub(super) fn breaks_at_wrong_type(&self, input: &Value, context: &Value) -> bool {
+        let mut current = self.root(input, context);
+        for segment in &self.segments {
+            if !matches!(
+                (segment, current),
+                (Segment::Field(_), Value::Object(_)) | (Segment::Index(_), Value::Array(_))
+            ) {
+                return true;
+            }
+            match resolve(current, std::slice::from_ref(segment)) {
+                Some(next) => current = next,
+                None => return false,
+            }
+        }
+        false
+    }
+
     pub(super) fn root<'a>(&self, input: &'a Value, context: &'a Value) -> &'a Value {
         if self.context { context } else { input }
     }
