@@ -6,6 +6,7 @@
 - Add `CreateStateMachine`, `DescribeStateMachine`, `ListStateMachines`, `StartExecution` and `DescribeExecution` ([docs/api.md](docs/api.md)).
 - Run ASL definitions with Task (Lambda), Pass, Succeed and Fail states, paths, Retry, Catch and timeouts ([docs/asl.md](docs/asl.md)).
 - Load state machines from `SFN_LOCAL_STATE_MACHINES_DIR` at startup ([docs/configuration.md](docs/configuration.md)).
+- License sfn-local under the [MIT License](LICENSE).
 - Run Choice states with `StringEquals`, `IsPresent` and `Default` ([docs/asl.md](docs/asl.md#choice)).
 - Resolve the context object (`$$`) in `InputPath` and `OutputPath` of every state instead of failing with `States.Runtime`.
 - Let `TimeoutSeconds` stop loops that never wait, and reject JSONPath functions such as `$.a.length()` when loading.

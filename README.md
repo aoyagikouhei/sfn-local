@@ -60,3 +60,7 @@ services:
 - [docs/asl.md](docs/asl.md) — supported ASL subset and how Lambda is invoked
 - [docs/configuration.md](docs/configuration.md) — environment variables
 - [docs/caveats.md](docs/caveats.md) — known differences from Step Functions
+
+## License
+
+[MIT](LICENSE)
