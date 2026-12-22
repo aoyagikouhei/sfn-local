@@ -109,4 +109,5 @@ sfn-local writes one line to stderr for each thing that happens in an execution.
   resolve), the log has `(omitted)` instead; the API and the history return the full text. A `cause` returned by a function or written by a
   `Fail` state is logged as it is, and so is a function name read from the input.
 - An execution that is still running when sfn-local exits has no line for its end.
-- If you start sfn-local with stderr connected to a pipe, keep reading the pipe or set `SFN_LOCAL_LOG=off`. When the pipe is full, executions wait.
+- If you start sfn-local with stderr connected to a pipe, keep reading the pipe or set `SFN_LOCAL_LOG=off`. When the pipe is
+  full, executions stop and API calls get no response until it is read.
