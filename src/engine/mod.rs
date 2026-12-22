@@ -23,6 +23,7 @@ use self::context::Context;
 use self::executions::Executions;
 use self::lambda::Lambda;
 use self::map::run_map;
+use self::retry::TIMEOUT;
 use self::task::run_task;
 use self::wait::run_wait;
 
@@ -30,7 +31,7 @@ use self::wait::run_wait;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
     pub error: String,
-    /// Task の時間切れだけが `None`。
+    /// `None` は、Task の時間切れと、INLINE の Map の子の `Cause` の無い Fail。
     pub cause: Option<String>,
 }
 
@@ -51,9 +52,15 @@ impl Failure {
         Self::with_cause(RUNTIME, cause)
     }
 
-    /// Catch が ResultPath に渡すエラーの object。`cause` が無ければ空文字列を渡す（2026-12-22 実測）。
+    /// Catch が ResultPath に渡すエラーの object。`cause` が無ければ、Task の時間切れは空文字列、Fail は `null`。
+    /// `Error` の無い Fail（`error` が空）も `null`（どちらも 2026-12-22 実測。Fail は Parallel の Catch で測った）。
     fn to_output(&self) -> Value {
-        json!({ "Error": self.error, "Cause": self.cause.as_deref().unwrap_or_default() })
+        let error = Some(&self.error).filter(|error| !error.is_empty());
+        let cause = match &self.cause {
+            None if self.error == TIMEOUT => Some(""),
+            cause => cause.as_deref(),
+        };
+        json!({ "Error": error, "Cause": cause })
     }
 }
 
