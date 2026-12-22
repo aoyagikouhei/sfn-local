@@ -33,7 +33,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
 
     // シグナルが来たら `wait` の future ごと `Server` を捨てて待ち受けを閉じ、走っている実行はランタイムと一緒に
-    // 終わらせる。`Server::stop` は接続が閉じるのを待つので、リクエストを送りきらないクライアントがいると終われない。
+    // 終わらせる。`Server::stop` は、リクエストを送りきらないクライアントがいると最大 1 秒待つ。
     tokio::select! {
         result = server.wait() => result?,
         () = stop_signal => {}
