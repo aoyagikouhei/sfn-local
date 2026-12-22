@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 use super::choice::{Choice, parse_choice};
 use super::path::{Path, validate_template};
 use super::task::{Task, parse_task};
+use super::wait::{Wait, parse_wait};
 
 const SCHEMA: &str = "SCHEMA_VALIDATION_FAILED";
 const UNSUPPORTED: &str = "UNSUPPORTED_BY_SFN_LOCAL";
@@ -38,6 +39,7 @@ pub enum StateKind {
     },
     Task(Box<Task>),
     Choice(Choice),
+    Wait(Wait),
     Succeed,
     Fail {
         error: Option<String>,
@@ -90,7 +92,10 @@ pub fn parse(text: &str) -> Result<Definition, String> {
                 targets.extend(task.catch.iter().map(|catcher| &catcher.next));
             }
             StateKind::Choice(choice) => targets.extend(choice.targets()),
-            StateKind::Pass { .. } | StateKind::Succeed | StateKind::Fail { .. } => {}
+            StateKind::Pass { .. }
+            | StateKind::Wait(_)
+            | StateKind::Succeed
+            | StateKind::Fail { .. } => {}
         }
         for target in targets {
             if !states.contains_key(target) {
@@ -136,7 +141,8 @@ fn parse_state(raw: &Map<String, Value>, pointer: &str) -> Result<State, String>
             }
         }
         "Choice" => StateKind::Choice(parse_choice(raw, pointer)?),
-        "Wait" | "Parallel" | "Map" => {
+        "Wait" => StateKind::Wait(parse_wait(raw, pointer)?),
+        "Parallel" | "Map" => {
             return Err(unsupported(
                 &format!("the state type '{kind_name}'"),
                 pointer,
@@ -344,8 +350,8 @@ mod tests {
                 "missing 'Next' target: Z",
             ),
             (
-                r#"{"StartAt": "A", "States": {"A": {"Type": "Wait", "Seconds": 1, "End": true}}}"#,
-                "UNSUPPORTED_BY_SFN_LOCAL: the state type 'Wait'",
+                r#"{"StartAt": "A", "States": {"A": {"Type": "Parallel", "Branches": [], "End": true}}}"#,
+                "UNSUPPORTED_BY_SFN_LOCAL: the state type 'Parallel'",
             ),
             (
                 r#"{"StartAt": "A", "States": {"A": {"Type": "Choice", "Choices": [{"Variable": "$.a", "IsPresent": true, "Next": "Z"}]}}}"#,

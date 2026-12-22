@@ -1,8 +1,9 @@
-//! 実行エンジン。ステートを順にたどり、Task で Lambda を呼ぶ。実行ごとに 1 つの tokio タスクで動く。Task ステートの実行は `task`。
+//! 実行エンジン。ステートを順にたどり、Task で Lambda を呼ぶ。実行ごとに 1 つの tokio タスクで動く。Task ステートの実行は `task`、Wait ステートは `wait`。
 
 pub mod executions;
 pub mod lambda;
 mod task;
+mod wait;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,6 +18,7 @@ use crate::time::{iso8601, now_millis};
 use self::executions::Executions;
 use self::lambda::Lambda;
 use self::task::{TaskOutcome, run_task};
+use self::wait::run_wait;
 
 /// ステートの失敗（`Error` と `Cause`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,6 +176,11 @@ async fn walk(
             StateKind::Succeed => {
                 let effective = input_of(state, &input, &object)?;
                 (output_of(state, effective, &object)?, None)
+            }
+            StateKind::Wait(wait) => {
+                let effective = input_of(state, &input, &object)?;
+                run_wait(wait, &effective).await?;
+                (output_of(state, effective, &object)?, state.next.clone())
             }
             StateKind::Choice(choice) => {
                 let effective = input_of(state, &input, &object)?;
