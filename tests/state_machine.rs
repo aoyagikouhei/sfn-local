@@ -90,19 +90,20 @@ async fn 同じ中身なら冪等に成功し_違えば_already_exists() {
 #[tokio::test]
 async fn 実行できない定義は_invalid_definition() {
     let harness = Harness::start().await;
-    let choice = json!({"StartAt": "C", "States": {"C": {"Type": "Choice", "Choices": [], "Default": "D"}, "D": {"Type": "Succeed"}}});
+    let wait =
+        json!({"StartAt": "W", "States": {"W": {"Type": "Wait", "Seconds": 1, "End": true}}});
 
     let reply = harness
         .call(
             "CreateStateMachine",
-            create_body("example", &choice.to_string()),
+            create_body("example", &wait.to_string()),
         )
         .await;
     assert_eq!(reply.status, 400);
     assert_eq!(reply.body["__type"], format!("{NS}#InvalidDefinition"));
     assert_eq!(
         reply.body["message"],
-        "Invalid State Machine Definition: 'UNSUPPORTED_BY_SFN_LOCAL: the state type 'Choice' is not supported by sfn-local yet at /States/C'"
+        "Invalid State Machine Definition: 'UNSUPPORTED_BY_SFN_LOCAL: the state type 'Wait' is not supported by sfn-local yet at /States/W'"
     );
 
     let reply = harness

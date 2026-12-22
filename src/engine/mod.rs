@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::asl::definition::{Catcher, Definition, Resource, Retrier, State, StateKind, Task};
+use crate::asl::definition::{Definition, State, StateKind};
 use crate::asl::path::{Path, render_template};
+use crate::asl::task::{Catcher, Resource, Retrier, Task};
 use crate::store::{Execution, StateMachine, Status, Store};
 use crate::time::{iso8601, now_millis};
 
@@ -50,6 +51,7 @@ impl Failure {
 
 const RUNTIME: &str = "States.Runtime";
 const TIMEOUT: &str = "States.Timeout";
+const NO_CHOICE_MATCHED: &str = "States.NoChoiceMatched";
 
 /// 実行を始める。StartExecution の応答は待たずに返す。
 pub fn spawn(
@@ -154,8 +156,11 @@ async fn walk(
 ) -> Result<Value, Terminal> {
     let mut name = definition.start_at.clone();
     loop {
+        // Pass と Choice だけのループには待ちが無い。ここで譲らないと、TimeoutSeconds も、ほかの実行も動かない。
+        tokio::task::yield_now().await;
         let state = &definition.states[&name];
         let entered_ms = now_millis();
+        let object = context.object(&name, entered_ms, 0);
         let (output, next) = match &state.kind {
             StateKind::Fail { error, cause } => {
                 return Err(Terminal::Failed {
@@ -163,14 +168,25 @@ async fn walk(
                     cause: cause.clone(),
                 });
             }
-            StateKind::Succeed => (output_of(state, input_of(state, &input)?)?, None),
+            StateKind::Succeed => {
+                let effective = input_of(state, &input, &object)?;
+                (output_of(state, effective, &object)?, None)
+            }
+            StateKind::Choice(choice) => {
+                let effective = input_of(state, &input, &object)?;
+                let next = choice
+                    .select(&effective, &object)
+                    .map_err(Failure::runtime)?
+                    .ok_or_else(|| no_choice_matched(&name))?
+                    .to_string();
+                (output_of(state, effective, &object)?, Some(next))
+            }
             StateKind::Pass {
                 result,
                 parameters,
                 result_path,
             } => {
-                let object = context.object(&name, entered_ms, 0);
-                let effective = input_of(state, &input)?;
+                let effective = input_of(state, &input, &object)?;
                 let result = match (result, parameters) {
                     (Some(result), _) => result.clone(),
                     (None, Some(parameters)) => render_template(parameters, &effective, &object)
@@ -178,11 +194,11 @@ async fn walk(
                     (None, None) => effective,
                 };
                 let merged = apply_result_path(result_path, input.clone(), result)?;
-                (output_of(state, merged)?, state.next.clone())
+                (output_of(state, merged, &object)?, state.next.clone())
             }
             StateKind::Task(task) => {
                 match run_task(lambda, task, state, &name, context, entered_ms, &input).await? {
-                    TaskOutcome::Done(merged) => (output_of(state, merged)?, state.next.clone()),
+                    TaskOutcome::Done(output) => (output, state.next.clone()),
                     // Catch の遷移先には OutputPath を掛けない（ASL の仕様の読み。本物では未実測）。
                     TaskOutcome::Caught(merged, next) => (merged, Some(next)),
                 }
@@ -212,7 +228,7 @@ async fn run_task(
     entered_ms: i64,
     input: &Value,
 ) -> Result<TaskOutcome, Terminal> {
-    let effective = input_of(state, input)?;
+    let effective = input_of(state, input, &context.object(name, entered_ms, 0))?;
     let mut attempts = vec![0u64; task.retry.len()];
     let mut retry_count = 0;
 
@@ -239,11 +255,8 @@ async fn run_task(
                     }
                     None => result,
                 };
-                return Ok(TaskOutcome::Done(apply_result_path(
-                    &task.result_path,
-                    input.clone(),
-                    selected,
-                )?));
+                let merged = apply_result_path(&task.result_path, input.clone(), selected)?;
+                return Ok(TaskOutcome::Done(output_of(state, merged, &object)?));
             }
             Err(failure) if failure.error == RUNTIME => return Err(failure.into()),
             Err(failure) => failure,
@@ -332,19 +345,27 @@ fn matches_any(names: &[String], error: &str) -> bool {
     })
 }
 
+/// どの規則にも合わず `Default` も無い。Cause の文言は本物では未実測。
+fn no_choice_matched(name: &str) -> Failure {
+    Failure::with_cause(
+        NO_CHOICE_MATCHED,
+        format!("No choice rule matched and the state '{name}' has no 'Default'."),
+    )
+}
+
 /// InputPath。`null` なら `{}`。
-fn input_of(state: &State, input: &Value) -> Result<Value, Failure> {
-    select(&state.input_path, input)
+fn input_of(state: &State, input: &Value, context: &Value) -> Result<Value, Failure> {
+    select(&state.input_path, input, context)
 }
 
 /// OutputPath。`null` なら `{}`。
-fn output_of(state: &State, output: Value) -> Result<Value, Failure> {
-    select(&state.output_path, &output)
+fn output_of(state: &State, output: Value, context: &Value) -> Result<Value, Failure> {
+    select(&state.output_path, &output, context)
 }
 
-fn select(path: &Option<Path>, value: &Value) -> Result<Value, Failure> {
+fn select(path: &Option<Path>, value: &Value, context: &Value) -> Result<Value, Failure> {
     match path {
-        Some(path) => path.select(value, &Value::Null).map_err(Failure::runtime),
+        Some(path) => path.select(value, context).map_err(Failure::runtime),
         None => Ok(json!({})),
     }
 }
