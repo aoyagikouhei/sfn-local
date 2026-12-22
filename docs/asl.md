@@ -28,8 +28,8 @@ after `InputPath` and may use the context object. `OutputPath` is applied before
 | `IsPresent` | the path resolves (`true`) or does not resolve (`false`). `null` is present; `$.failed[0]` of an empty array is not. |
 
 If nothing matches and there is no `Default`, the execution fails with `States.NoChoiceMatched`. If the `Variable` of a
-`StringEquals` does not resolve, it fails with `States.Runtime` even when there is a `Default`. None of this has been
-measured on the real service yet.
+`StringEquals` does not resolve, it fails with `States.Runtime` even when there is a `Default`. The real service
+fails with `States.Runtime` in both cases; see [caveats.md](caveats.md).
 
 Every other comparison, `And` / `Or` / `Not`, and the `...Path` comparisons are rejected when the definition is loaded.
 So are the fields a Choice state cannot have (`Next`, `End`, `Retry`, `Catch`, `Parameters`, `ResultSelector`, `ResultPath`).
