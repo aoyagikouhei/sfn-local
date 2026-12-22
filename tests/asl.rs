@@ -92,6 +92,47 @@ async fn 関数の_arn_を直に書くと戻り値がそのまま結果になる
 }
 
 #[tokio::test]
+async fn 関数名を読み替え_修飾子は残し_無い名前はそのまま呼ぶ() {
+    let lambda = FakeLambda::echo().await;
+    let harness = Harness::builder()
+        .lambda(&lambda)
+        .map_function("prod-worker", "worker")
+        // 読み替えた先の名前も表にあるが、もう一度は引かない。
+        .map_function("worker", "other")
+        .start()
+        .await;
+    let arn = "arn:aws:lambda:us-east-1:123456789012:function:prod-worker";
+    let direct = |resource: String| json!({"Type": "Task", "Resource": resource, "End": true});
+    let cases = [
+        (invoke_state("prod-worker"), "worker", None),
+        (invoke_state(arn), "worker", None),
+        (
+            invoke_state("123456789012:function:prod-worker:live"),
+            "worker",
+            Some("Qualifier=live"),
+        ),
+        (direct(arn.to_string()), "worker", None),
+        (
+            direct(format!("{arn}:live")),
+            "worker",
+            Some("Qualifier=live"),
+        ),
+        (invoke_state("prod-worker-2"), "prod-worker-2", None),
+        (invoke_state("Prod-Worker"), "Prod-Worker", None),
+    ];
+    for (i, (state, function, query)) in cases.into_iter().enumerate() {
+        let described = harness
+            .run(&format!("m{i}"), single(state.clone()), json!({}))
+            .await;
+        assert_eq!(described["status"], "SUCCEEDED", "{state}");
+        let call = lambda.calls().pop().unwrap();
+        assert_eq!(call.function, function, "{state}");
+        assert_eq!(call.query.as_deref(), query, "{state}");
+    }
+    assert_eq!(lambda.calls().len(), 7);
+}
+
+#[tokio::test]
 async fn 関数のエラーは_error_type_と本文で_failed_になる() {
     let body = r#"{"errorType":"QueryError","errorMessage":"bad sql"}"#;
     let lambda = FakeLambda::start(move |_, _| {

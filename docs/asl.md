@@ -93,7 +93,8 @@ Other resources (other service integrations, `.sync`, `.waitForTaskToken`, activ
 
 Functions are invoked with `POST <SFN_LOCAL_LAMBDA_ENDPOINT>/2015-03-31/functions/<name>/invocations`, without signing.
 The function name is taken from a plain name, a full ARN or a partial ARN; a version or alias becomes `?Qualifier=`.
-Use the name your local Lambda runtime registers the function under.
+If your local Lambda runtime registers the function under another name, map it with
+[`SFN_LOCAL_LAMBDA_FUNCTION_MAP`](configuration.md#lambda-function-names).
 
 | Lambda response | Task result |
 |---|---|

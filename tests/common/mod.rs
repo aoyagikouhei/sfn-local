@@ -2,6 +2,7 @@
 
 #![allow(dead_code)] // テストのファイルごとに使うヘルパが違う。
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -40,6 +41,7 @@ pub struct Reply {
 #[derive(Default)]
 pub struct HarnessBuilder {
     lambda_endpoint: Option<String>,
+    lambda_function_map: BTreeMap<String, String>,
     state_machines_dir: Option<PathBuf>,
 }
 
@@ -51,6 +53,12 @@ impl HarnessBuilder {
 
     pub fn lambda_endpoint(mut self, endpoint: &str) -> Self {
         self.lambda_endpoint = Some(endpoint.to_string());
+        self
+    }
+
+    /// 関数名の読み替えを 1 件足す。
+    pub fn map_function(mut self, from: &str, to: &str) -> Self {
+        self.lambda_function_map.insert(from.into(), to.into());
         self
     }
 
@@ -66,6 +74,7 @@ impl HarnessBuilder {
         config.account_id = ACCOUNT_ID.into();
         config.state_machines_dir = self.state_machines_dir;
         config.lambda_endpoint = self.lambda_endpoint;
+        config.lambda_function_map = self.lambda_function_map;
 
         Harness {
             server: Server::start(config).await.expect("起動できる"),
