@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value};
 
+use super::choice::{Choice, parse_choice};
 use super::path::{Path, validate_template};
 use super::task::{Task, parse_task};
 
@@ -19,7 +20,7 @@ pub struct Definition {
 #[derive(Debug, Clone)]
 pub struct State {
     pub kind: StateKind,
-    /// `None` は終端（`End: true`、Succeed、Fail）。
+    /// `None` は終端（`End: true`、Succeed、Fail）か Choice（遷移先は `Choice` が決める）。
     pub next: Option<String>,
     pub input_path: Option<Path>,
     pub output_path: Option<Path>,
@@ -33,6 +34,7 @@ pub enum StateKind {
         result_path: Option<Path>,
     },
     Task(Box<Task>),
+    Choice(Choice),
     Succeed,
     Fail {
         error: Option<String>,
@@ -80,8 +82,12 @@ pub fn parse(text: &str) -> Result<Definition, String> {
     }
     for (name, state) in &states {
         let mut targets: Vec<&String> = state.next.iter().collect();
-        if let StateKind::Task(task) = &state.kind {
-            targets.extend(task.catch.iter().map(|catcher| &catcher.next));
+        match &state.kind {
+            StateKind::Task(task) => {
+                targets.extend(task.catch.iter().map(|catcher| &catcher.next));
+            }
+            StateKind::Choice(choice) => targets.extend(choice.targets()),
+            StateKind::Pass { .. } | StateKind::Succeed | StateKind::Fail { .. } => {}
         }
         for target in targets {
             if !states.contains_key(target) {
@@ -126,7 +132,8 @@ fn parse_state(raw: &Map<String, Value>, pointer: &str) -> Result<State, String>
                 cause: optional_str(raw, "Cause", pointer)?,
             }
         }
-        "Choice" | "Wait" | "Parallel" | "Map" => {
+        "Choice" => StateKind::Choice(parse_choice(raw, pointer)?),
+        "Wait" | "Parallel" | "Map" => {
             return Err(unsupported(
                 &format!("the state type '{kind_name}'"),
                 pointer,
@@ -135,10 +142,14 @@ fn parse_state(raw: &Map<String, Value>, pointer: &str) -> Result<State, String>
         other => return Err(schema(&format!("unknown state type '{other}'"), pointer)),
     };
 
-    let terminal = matches!(kind, StateKind::Succeed | StateKind::Fail { .. });
+    // ステートの直下に Next も End も求めないもの。
+    let no_next = matches!(
+        kind,
+        StateKind::Succeed | StateKind::Fail { .. } | StateKind::Choice(_)
+    );
     let next = optional_str(raw, "Next", pointer)?;
     let end = raw.get("End").and_then(Value::as_bool) == Some(true);
-    if !terminal {
+    if !no_next {
         match (&next, end) {
             (Some(_), false) | (None, true) => {}
             (Some(_), true) => {
@@ -162,7 +173,7 @@ fn parse_state(raw: &Map<String, Value>, pointer: &str) -> Result<State, String>
 
     Ok(State {
         kind,
-        next: if terminal { None } else { next },
+        next: if no_next { None } else { next },
         input_path,
         output_path,
     })
@@ -227,7 +238,7 @@ pub(super) fn required_str(
         .ok_or_else(|| schema(&format!("the field '{field}' is required"), pointer))
 }
 
-fn optional_str(
+pub(super) fn optional_str(
     raw: &Map<String, Value>,
     field: &str,
     pointer: &str,
@@ -320,8 +331,16 @@ mod tests {
                 "missing 'Next' target: Z",
             ),
             (
-                r#"{"StartAt": "A", "States": {"A": {"Type": "Choice", "Choices": []}}}"#,
-                "UNSUPPORTED_BY_SFN_LOCAL: the state type 'Choice'",
+                r#"{"StartAt": "A", "States": {"A": {"Type": "Wait", "Seconds": 1, "End": true}}}"#,
+                "UNSUPPORTED_BY_SFN_LOCAL: the state type 'Wait'",
+            ),
+            (
+                r#"{"StartAt": "A", "States": {"A": {"Type": "Choice", "Choices": [{"Variable": "$.a", "IsPresent": true, "Next": "Z"}]}}}"#,
+                "missing 'Next' target: Z at /States/A",
+            ),
+            (
+                r#"{"StartAt": "A", "States": {"A": {"Type": "Choice", "Choices": [{"Variable": "$.a", "IsPresent": true, "Next": "A"}], "Default": "Y"}}}"#,
+                "missing 'Next' target: Y at /States/A",
             ),
             (
                 r#"{"StartAt": "A", "States": {"A": {"Type": "Task", "Resource": "arn:aws:states:::sqs:sendMessage", "End": true}}}"#,
