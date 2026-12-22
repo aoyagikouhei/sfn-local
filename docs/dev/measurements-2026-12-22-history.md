@@ -135,7 +135,7 @@ JSON の型の誤り。
 | `MapRunFailed` | `mapRunFailedEventDetails` | `error`、`cause` |
 | `MapRunSucceeded`・`MapStateSucceeded`・`MapStateFailed` | 無し | |
 
-`stateEnteredEventDetails.input` は `InputPath` などを掛ける前の、ステートに届いた入力。`TaskScheduled` の `parameters` は
+`stateEnteredEventDetails.input` は `Parameters` を掛ける前の、ステートに届いた入力（`InputPath` が解決する形では測っていない）。`TaskScheduled` の `parameters` は
 `{"FunctionName":…,"Payload":…}` を空白の無い JSON にしたもの、`LambdaFunctionScheduled` の `input` は `Parameters` を解いた後の値。
 
 ### イベントの並び
@@ -244,7 +244,7 @@ Parallel の並び、1,000 件を超える履歴、`maxResults` を省いたと�
 **並びは、新しく始まったものから。** 名前の順でも、終わった順でもない（`e3`・`e1`・`e5`・`e2`・`e4` の順に始めて、`e4`・`e2`・`e5`・`e1`・`e3` が返った）。
 同じミリ秒に始まったものの順は測っていない。
 
-Distributed の子の実行は、`mapRunArn` で引くと出る。親のステートマシンで引いたときに混ざるかは測っていない。
+Distributed の子の実行は、`mapRunArn` で引くと出る（1 件の形は記録していない）。親のステートマシンで引いたときに混ざるかは測っていない。
 
 ### 引数
 
@@ -253,12 +253,12 @@ Distributed の子の実行は、`mapRunArn` で引くと出る。親のステ�
 | `statusFilter` | `RUNNING`・`SUCCEEDED`・`FAILED`・`TIMED_OUT`・`ABORTED`。合うものが無ければ `[]` |
 | `maxResults: 0` | 指定しないのと同じ（5 件が全部返った） |
 | `maxResults` がちょうど件数 | 全部返り、`nextToken` は無い |
-| `maxResults: 1` と `statusFilter` | 絞った後の件数で切る |
+| `maxResults: 1` と `statusFilter: SUCCEEDED` | 新しい方の `SUCCEEDED` 1 件と `nextToken`。その 1 件は全体の先頭でもあったので、絞ってから切るのか、切ってから絞るのかは決められない |
 | `nextToken` | 続きから。`maxResults` を変えてもよい |
 | `nextToken` を、別の `statusFilter` で使う | エラーにならず、続きの位置から後ろを新しい `statusFilter` で絞る |
 | `nextToken` を、別のステートマシンで使う | エラーにならない（一度も流していないステートマシンで `[]`） |
 
-一度も流していないステートマシンは `[]`。本物の一覧は結果整合で、始めた直後や終わった直後は、まだ反映されていないことがある。
+一度も流していないステートマシンは `[]`。AWS の文書では本物の一覧は結果整合だが、遅れは今回は記録していない。
 
 ### エラー
 
@@ -323,7 +323,8 @@ Distributed の子の実行も `ABORTED` になる。渡した `error`・`cause`
 |---|---|---|
 | 走っている間 | 同じ文字列 | 200。同じ `executionArn`（`startDate` も同じことは 2026-09-07 に実測。今回は比べていない） |
 | 走っている間 | 空白だけ違う、別の値 | `ExecutionAlreadyExists` / `Execution Already Exists: '<ARN>'` |
-| 止めた直後・止めた後 | 同じ、別の値 | `ExecutionAlreadyExists` |
+| 止めた直後 | 同じ文字列 | `ExecutionAlreadyExists` |
+| 止めた後（1 秒おいて） | 同じ文字列、別の値 | `ExecutionAlreadyExists` |
 
 ### エラー
 

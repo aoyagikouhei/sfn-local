@@ -9,6 +9,7 @@
 - 要るもの: python3（標準ライブラリだけ）、aws CLI v2。呼び出しと後始末の部品は、隣の issue-2.py を読み込んで使う。
 - 作るもの: 名前が sfnlocal-measure-<日時> で始まるステートマシン（1 つだけ EXPRESS）、Lambda 関数 1 つ、IAM ロール 1 つ
   （Step Functions と Lambda で兼ねる。ログの許可は付けないので、ロググループはできない）。最後に全部消す。
+- 後始末で「実行を止められない: express: …」と 1 行出るのは想定どおり（EXPRESS は実行の一覧を取れない）。消すのは続く。
 - Lambda を作れないときは、Lambda の要る件だけ「飛ばした」と記録して残りを測る。
 - ロールを作れない環境では、同じ許可を持つロールを ROLE_ARN で渡す（そのロールは消さない）。
 - 出力: $HOME/sfn-local-measurements/issue-30/run-<日時>/。summary.md はアカウント ID・リージョン・呼び出した人の名前を
@@ -589,7 +590,8 @@ def define_all():
 # ---------------------------------------------------------------- 作る・消す
 
 class Session(base.Session):
-    lambda_error = None
+    lambda_error = None  # Lambda の要る件を飛ばす理由
+    function_made = True  # create-function が断られたと分かったときだけ False
 
     def function_arn(self):
         return f"arn:{self.partition}:lambda:{self.where}:function:{self.plan['name']}"
@@ -622,6 +624,7 @@ class Session(base.Session):
                 break
             except AwsError as error:  # ロールが行き渡るまでは「引き受けられない」と断られる
                 if "cannot be assumed" not in str(error) or time.monotonic() > until or base.stopping.is_set():
+                    self.function_made = False
                     raise
                 time.sleep(3)
         while aws("lambda", "get-function-configuration", FunctionName=self.plan["name"]).get("State") != "Active":
@@ -666,7 +669,7 @@ class Session(base.Session):
             aws("lambda", "delete-function", FunctionName=self.plan["name"])
         except AwsError as error:
             # 作れなかった環境では、消す許可も無いことがある。作れたのに消せないときだけ残りとする。
-            if "ResourceNotFound" not in str(error) and not self.lambda_error:
+            if "ResourceNotFound" not in str(error) and self.function_made:
                 left.append(f"function {self.plan['name']}: {error}")
         return left
 

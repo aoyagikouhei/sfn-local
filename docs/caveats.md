@@ -27,10 +27,10 @@ Known differences from the real Step Functions.
   - a Task that times out has no `cause`, and a `Catch` receives `"Cause": ""`; sfn-local uses `Task timed out.` for both;
   - the cause of a failed `lambda:invoke` function is written without spaces; sfn-local keeps the text Lambda returned (which is
     what the real service does for a function ARN in `Resource`);
-  - `DescribeExecution` checks the ARN more closely: `InvalidArn` says what is wrong (`Resource type not valid in this context:
-    stateMachine`), and is also returned for another service, another region or a missing execution name, where sfn-local answers
-    `ExecutionDoesNotExist`. An empty or too long ARN is a `ValidationException`. This was measured with `GetExecutionHistory`
-    and `StopExecution`;
+  - `GetExecutionHistory` and `StopExecution` check the execution ARN more closely than `DescribeExecution` does in sfn-local
+    (the real `DescribeExecution` was not measured): `InvalidArn` says what is wrong (`Resource type not valid in this context:
+    stateMachine`) and also covers another service, another region or a missing execution name; another account is an
+    `AccessDeniedException`; an empty or too long ARN is a `ValidationException`;
   - a field of the wrong type returns `com.amazon.coral.service#SerializationException` with a `Message`;
   - the messages for a `Wait` state with none or several of its four fields, or with a path that is not a reference path.
 - There is no 25,000-event limit on an execution, so a loop that never ends runs forever unless the definition has `TimeoutSeconds`.
