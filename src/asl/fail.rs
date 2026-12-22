@@ -5,6 +5,7 @@ use serde_json::{Map, Value};
 use super::fields::{optional_str, prefix, schema};
 use super::intrinsic::JsonToString;
 use super::path::{Path, not_found};
+use super::reason::Reason;
 
 #[derive(Debug, Clone)]
 pub struct Fail {
@@ -63,7 +64,7 @@ impl Fail {
         &self,
         input: &Value,
         context: &Value,
-    ) -> Result<(Option<String>, Option<String>), String> {
+    ) -> Result<(Option<String>, Option<String>), Reason> {
         let evaluate = |text: &Option<Text>| {
             text.as_ref()
                 .map(|text| text.evaluate(input, context))
@@ -80,15 +81,17 @@ impl Fail {
 
 impl Text {
     /// 文言は 2026-12-22 実測。配列の範囲の外の添字は未実測で、「無い」とみなした。
-    fn evaluate(&self, input: &Value, context: &Value) -> Result<String, String> {
+    fn evaluate(&self, input: &Value, context: &Value) -> Result<String, Reason> {
         match self {
             Self::Literal(text) => Ok(text.clone()),
             Self::JsonToString(function) => function.evaluate(input, context),
             Self::Path(path, field) => match path.find(input, context) {
                 Some(Value::String(text)) => Ok(text.clone()),
-                Some(other) => Err(format!(
-                    "The value referenced by {field} must be a string, but the value was: {other}"
-                )),
+                Some(other) => Err(Reason::quoting(other, |other| {
+                    format!(
+                        "The value referenced by {field} must be a string, but the value was: {other}"
+                    )
+                })),
                 None => Err(not_found(path.text(), field, input, context)),
             },
         }

@@ -4,6 +4,7 @@ use serde_json::{Map, Value};
 
 use super::fields::{optional_str, required_str, schema, unsupported};
 use super::path::Path;
+use super::reason::Reason;
 
 #[derive(Debug, Clone)]
 pub struct Choice {
@@ -36,7 +37,7 @@ impl Choice {
     /// 上から順に評価し、最初に合った規則の `Next` を返す。どれにも合わなければ `Default`（無ければ `None`）。
     /// `IsPresent` 以外で `Variable` が解決できなければ、`Default` があってもエラーにする。
     /// 値の型の違い・null の扱いも含めて 2026-12-22 実測。
-    pub fn select(&self, input: &Value, context: &Value) -> Result<Option<&str>, String> {
+    pub fn select(&self, input: &Value, context: &Value) -> Result<Option<&str>, Reason> {
         for rule in &self.rules {
             let matched = match &rule.comparison {
                 // 文字列でない値は合わない。

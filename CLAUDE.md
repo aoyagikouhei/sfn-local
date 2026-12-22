@@ -25,10 +25,11 @@ CI（`.github/workflows/ci.yml`）は fmt・clippy・test。
 ## アーキテクチャ
 
 - `server.rs` — 公開の入口 `Server`（起動・停止）とルータの組み立て。`main.rs` も結合テストもここから起動する。
+- `healthcheck.rs` — `sfn-local healthcheck`（Dockerfile の `HEALTHCHECK`）。`main.rs` の中のモジュールで、ライブラリには出さない。
 - `handler.rs` — `POST /` の 1 本だけ。`X-Amz-Target: AWSStepFunctions.<Operation>` で振り分ける。SigV4 は検証しない。
 - `operation/` — オペレーションの本体（`state_machine.rs`・`execution.rs`・`list_executions.rs`・`stop_execution.rs`・`get_execution_history.rs`）。まだ無いものは `mod.rs` のスタブが `NotImplemented` を返す。
-- `asl/` — 定義の読み込み（`definition.rs`。ステートごとの読み込みは `task.rs`・`choice.rs`・`wait.rs`・`map.rs`・`fail.rs`、フィールドの読み方は `fields.rs`）と JSONPath の部分集合・テンプレート（`path.rs`、フィルタは `filter.rs`、組み込み関数は `intrinsic.rs`）。実行できない定義は読み込みで `UNSUPPORTED_BY_SFN_LOCAL:` として弾く。
-- `engine/` — 実行エンジン（`mod.rs`。実行ごとに 1 つの tokio タスクでステートをたどる）、Task の実行（`task.rs`）、Wait の待ち（`wait.rs`）、Map の子の実行（`map.rs`。別のタスクにせず親の future の中で動かす）、Retry・Catch（`retry.rs`）、`$$`（`context.rs`）、履歴の中での現在地（`trail.rs`）、走っている実行のタスクの持ち主（`executions.rs`）、Lambda の Invoke API の呼び出し（`lambda.rs`）。
+- `asl/` — 定義の読み込み（`definition.rs`。ステートごとの読み込みは `task.rs`・`choice.rs`・`wait.rs`・`map.rs`・`fail.rs`、フィールドの読み方は `fields.rs`）と JSONPath の部分集合・テンプレート（`path.rs`、フィルタは `filter.rs`、組み込み関数は `intrinsic.rs`、実行時エラーの文言は `reason.rs`。入力の値を引用する文言は、ログ用に伏せた形も持つ）。実行できない定義は読み込みで `UNSUPPORTED_BY_SFN_LOCAL:` として弾く。
+- `engine/` — 実行エンジン（`mod.rs`。実行ごとに 1 つの tokio タスクでステートをたどる）、Task の実行（`task.rs`）、Wait の待ち（`wait.rs`）、Map の子の実行（`map.rs`。別のタスクにせず親の future の中で動かす）、Retry・Catch（`retry.rs`）、失敗の型（`failure.rs`）、経過のログ（`log.rs`）、`$$`（`context.rs`）、履歴の中での現在地（`trail.rs`）、走っている実行のタスクの持ち主（`executions.rs`）、Lambda の Invoke API の呼び出し（`lambda.rs`）。
 - `store.rs`（ステートマシンと実行、その履歴をメモリに持つ）、`history.rs`（履歴のイベントの形）、`loader.rs`（起動時の `SFN_LOCAL_STATE_MACHINES_DIR` の読み込み）、`arn.rs`（ARN と名前の規則）、`error.rs`（`__type` の名前空間と文言）、`constraint.rs`（モデル制約の検査）、`request.rs`／`response.rs`（awsJson1.0 の本文）、`time.rs`、`config.rs`。
 
 壊すと事故になる不変条件:

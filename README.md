@@ -44,7 +44,7 @@ With Docker Compose:
 ```yaml
 services:
   sfn:
-    image: aoyagikouhei/sfn-local:0.1.0
+    image: aoyagikouhei/sfn-local:0.1.1
     # build: https://github.com/aoyagikouhei/sfn-local.git  # instead of `image`, to build from source
     environment:
       SFN_LOCAL_STATE_MACHINES_DIR: /state-machines
@@ -53,6 +53,12 @@ services:
       - ./state-machines:/state-machines:ro
     ports:
       - "8083:8083"
+
+  app:
+    image: my-app  # your application
+    depends_on:
+      sfn:
+        condition: service_healthy  # wait until sfn-local responds
 ```
 
 For `cargo test` without another container, start the server inside the test process: see
@@ -62,7 +68,7 @@ For `cargo test` without another container, start the server inside the test pro
 
 - [docs/api.md](docs/api.md) — supported operations
 - [docs/asl.md](docs/asl.md) — supported ASL subset and how Lambda is invoked
-- [docs/configuration.md](docs/configuration.md) — environment variables
+- [docs/configuration.md](docs/configuration.md) — environment variables, health check, execution log
 - [docs/embedding.md](docs/embedding.md) — running the server inside a Rust test
 - [docs/caveats.md](docs/caveats.md) — known differences from Step Functions
 

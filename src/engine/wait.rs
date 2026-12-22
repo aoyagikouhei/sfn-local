@@ -3,6 +3,7 @@
 use serde_json::Value;
 
 use crate::asl::path::Path;
+use crate::asl::reason::Reason;
 use crate::asl::wait::Wait;
 
 use super::{Run, RuntimeError};
@@ -23,7 +24,7 @@ pub(super) async fn run_wait(
 
 /// `SecondsPath` の先の秒数。i64 の整数か、そう読める文字列だけを通す（`1.0` は通らない）。上限は無い。
 /// 2026-12-22 実測。
-fn seconds_at(path: &Path, text: &str, input: &Value) -> Result<u64, String> {
+fn seconds_at(path: &Path, text: &str, input: &Value) -> Result<u64, Reason> {
     // `$$` のパスは読み込みで弾いてある。
     let value = path.find(input, &Value::Null).ok_or_else(|| {
         format!("The SecondsPath parameter does not reference an input value: {text}")
@@ -33,10 +34,14 @@ fn seconds_at(path: &Path, text: &str, input: &Value) -> Result<u64, String> {
         other => (other.as_i64(), other.to_string()),
     };
     let seconds = seconds.ok_or_else(|| {
-        format!("The SecondsPath parameter cannot be parsed as a long value: {text} == {shown}")
+        Reason::quoting(&shown, |shown| {
+            format!("The SecondsPath parameter cannot be parsed as a long value: {text} == {shown}")
+        })
     })?;
     u64::try_from(seconds).map_err(|_| {
-        format!("The SecondsPath parameter references a negative value: {text} == {shown}")
+        Reason::quoting(&shown, |shown| {
+            format!("The SecondsPath parameter references a negative value: {text} == {shown}")
+        })
     })
 }
 
@@ -47,7 +52,10 @@ mod tests {
     #[test]
     fn 秒数の解決は実測のとおり() {
         let path = Path::parse("$.s").unwrap();
-        let get = |input: &str| seconds_at(&path, "$.s", &serde_json::from_str(input).unwrap());
+        let get = |input: &str| {
+            seconds_at(&path, "$.s", &serde_json::from_str(input).unwrap())
+                .map_err(Reason::into_text)
+        };
 
         for (input, expected) in [
             (r#"{"s": 0}"#, 0),

@@ -5,6 +5,7 @@ use serde_json::Value;
 use crate::asl::definition::State;
 use crate::asl::task::{Catcher, Retrier};
 
+use super::log::Log;
 use super::{Failure, Halt, RUNTIME, Run, apply_result_path};
 
 pub(super) const TIMEOUT: &str = "States.Timeout";
@@ -45,11 +46,25 @@ impl<'a> Retries<'a> {
     }
 
     /// 再試行するなら、間隔だけ待って `true` を返す。
-    pub(super) async fn wait(&mut self, run: &Run<'_>, failure: &Failure) -> bool {
+    pub(super) async fn wait(
+        &mut self,
+        run: &Run<'_>,
+        log: &Log,
+        name: &str,
+        failure: &Failure,
+    ) -> bool {
         match retry_delay(self.retriers, &mut self.attempts, &failure.error) {
             Some(seconds) => {
-                run.sleep(seconds).await;
                 self.count += 1;
+                log.write("Retrying", |line| {
+                    line.text("state", name);
+                    line.plain("retry", self.count);
+                    let delay = (seconds * run.wait_time_scale * 1000.0).round() / 1000.0;
+                    // `Debug` なら、とても大きい数を指数で書く。
+                    line.plain("delay_seconds", format_args!("{delay:?}"));
+                    line.text("error", &failure.error);
+                });
+                run.sleep(seconds).await;
                 true
             }
             None => false,
@@ -62,11 +77,18 @@ pub(super) fn catch(
     catchers: &[Catcher],
     failure: Failure,
     input: &Value,
+    log: &Log,
+    name: &str,
 ) -> Result<Outcome, Halt> {
     match find_catcher(catchers, &failure.error) {
         Some(catcher) => {
             let merged =
                 apply_result_path(&catcher.result_path, input.clone(), failure.to_output())?;
+            log.write("Caught", |line| {
+                line.text("state", name);
+                line.text("next", &catcher.next);
+                line.text("error", &failure.error);
+            });
             Ok(Outcome::Caught(merged, catcher.next.clone()))
         }
         None => Err(failure.into()),

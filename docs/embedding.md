@@ -71,10 +71,14 @@ blocking call (for example running the AWS CLI with `std::process::Command`) nee
 ## Config
 
 Start from `Config::default()` and assign the fields you need. The fields are the settings in
-[configuration.md](configuration.md), with the same defaults; environment variables are not read. The default address has a
+[configuration.md](configuration.md), with the same defaults except `log`; environment variables are not read. The default address has a
 fixed port (`0.0.0.0:8083`), so set `bind_address` to `127.0.0.1:0` when tests run in parallel. `Config` is
 `#[non_exhaustive]`: new settings do not break this code.
 
 To test a definition with long waits, set `wait_time_scale` (see [Wait time scale](configuration.md#wait-time-scale)).
 
-`Config::from_env()` reads the environment variables like the binary does.
+Set `log` to `true` to write the [execution log](configuration.md#execution-log) to stderr. It is `false` by default, and then nothing is
+written. The output does not go through the capture of `cargo test`, so it also appears for tests that pass.
+
+`Config::from_env()` reads the environment variables like the binary does, except that the execution log stays off unless
+`SFN_LOCAL_LOG` is `on`.

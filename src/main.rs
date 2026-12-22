@@ -2,9 +2,11 @@ use std::error::Error;
 use std::io;
 
 use sfn_local::Server;
-use sfn_local::config::Config;
+use sfn_local::config::{Config, LOG_KEY};
 
-/// ローカル用の Step Functions 代役。
+mod healthcheck;
+
+/// ローカル用の Step Functions 代役。引数なしで起動し、`healthcheck` を付けると動いている sfn-local を確かめる。
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     // 設定エラーは `String` なので、`?` で `main` の出口に渡すと Rust の既定のハンドラが
@@ -13,10 +15,33 @@ async fn main() -> Result<(), Box<dyn Error>> {
         eprintln!("{reason}");
         std::process::exit(1);
     };
+    // 書き間違いを無視すると 2 つ目のサーバが起動するので、知らない引数では止める。
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    match args.as_slice() {
+        [] => {}
+        [command] if command == "healthcheck" => {
+            healthcheck::run()
+                .await
+                .unwrap_or_else(|reason| exit(reason));
+            // 終わらない名前解決をランタイムの後始末が待たないよう、ここで終わる。
+            std::process::exit(0);
+        }
+        _ => {
+            let args: Vec<_> = args.iter().map(|arg| format!("{arg:?}")).collect();
+            exit(format!(
+                "知らない引数です: {}（使えるのは healthcheck だけ。サーバは引数なしで起動します）",
+                args.join(" ")
+            ));
+        }
+    }
     // 起動より先に受け始める。起動の途中で届いたシグナルも取りこぼさない。
     let stop_signal =
         stop_signal().unwrap_or_else(|e| exit(format!("シグナルを受けられません: {e}")));
-    let config = Config::from_env().unwrap_or_else(|reason| exit(reason));
+    let mut config = Config::from_env().unwrap_or_else(|reason| exit(reason));
+    // 組み込んで使うときの既定は「出さない」なので、出す方の既定はバイナリの側で決める。
+    if std::env::var_os(LOG_KEY).is_none() {
+        config.log = true;
+    }
     let settings = format!(
         "region: {}, account: {}, lambda endpoint: {}",
         config.region,

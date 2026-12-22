@@ -94,6 +94,14 @@ pub enum Started {
     Conflict,
 }
 
+/// 終わっている実行。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ended {
+    pub stop_ms: i64,
+    /// この呼び出しで終わったか。前から終わっていたなら `false`。
+    pub now: bool,
+}
+
 #[derive(Default)]
 pub struct Store {
     inner: Mutex<Inner>,
@@ -188,11 +196,15 @@ impl Store {
     ///
     /// 実行の状態を変えるのはここだけ。自分で終わるときも StopExecution で止めるときも通る。
     /// 履歴の終わりのイベントも同じロックの中で足すので、必ず最後の 1 件になる。
-    pub fn finish(&self, arn: &str, status: Status) -> Option<i64> {
+    pub fn finish(&self, arn: &str, status: Status) -> Option<Ended> {
         let mut inner = self.lock();
         let execution = inner.executions.get_mut(arn)?;
         if execution.status != Status::Running {
-            return execution.status.stop_ms();
+            let stop_ms = execution.status.stop_ms()?;
+            return Some(Ended {
+                stop_ms,
+                now: false,
+            });
         }
         let ended = Body::execution_ended(&status);
         // 時間切れと中止は、どこで止まっても 0。ほかは直前のイベント（2026-12-22 実測）。
@@ -203,7 +215,7 @@ impl Store {
             let last = inner.histories.get(arn).map_or(0, Vec::len) as u64;
             inner.append(arn, stop_ms, if detached { 0 } else { last }, body);
         }
-        Some(stop_ms)
+        Some(Ended { stop_ms, now: true })
     }
 
     /// 走っている実行の履歴にイベントを足し、その `id` を返す。もう終わっていれば足さない
@@ -309,8 +321,12 @@ mod tests {
             error: None,
             cause: None,
         };
-        assert_eq!(store.finish("a", aborted.clone()), Some(7));
-        assert_eq!(store.finish("a", Status::TimedOut { stop_ms: 9 }), Some(7));
+        let ended = |now| Some(Ended { stop_ms: 7, now });
+        assert_eq!(store.finish("a", aborted.clone()), ended(true));
+        assert_eq!(
+            store.finish("a", Status::TimedOut { stop_ms: 9 }),
+            ended(false)
+        );
         assert_eq!(store.execution("a").unwrap().status, aborted);
         assert_eq!(store.finish("none", aborted), None);
     }
