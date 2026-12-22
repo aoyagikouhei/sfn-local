@@ -35,7 +35,7 @@ fn 読めない定義があれば起動を止める() {
     let file = dir.join("broken.asl.json");
     std::fs::write(
         &file,
-        r#"{"StartAt": "A", "States": {"A": {"Type": "Wait", "Seconds": 1, "End": true}}}"#,
+        r#"{"StartAt": "A", "States": {"A": {"Type": "Parallel", "Branches": [], "End": true}}}"#,
     )
     .unwrap();
 
@@ -49,7 +49,7 @@ fn 読めない定義があれば起動を止める() {
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         format!(
-            "SFN_LOCAL_STATE_MACHINES_DIR: {}: {}: UNSUPPORTED_BY_SFN_LOCAL: the state type 'Wait' is not supported by sfn-local yet at /States/A\n",
+            "SFN_LOCAL_STATE_MACHINES_DIR: {}: {}: UNSUPPORTED_BY_SFN_LOCAL: the state type 'Parallel' is not supported by sfn-local yet at /States/A\n",
             dir.display(),
             file.display()
         )

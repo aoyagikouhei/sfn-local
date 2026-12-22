@@ -16,4 +16,5 @@
 - Select array elements with a JSONPath filter (`$.results[?(@.status=='failed')]`) in `Parameters` and `ResultSelector` ([docs/asl.md](docs/asl.md#filters)).
 - Reject unsupported paths in `Parameters`, `ResultSelector`, `InputPath` and `OutputPath` with `UNSUPPORTED_BY_SFN_LOCAL:` instead of `SCHEMA_VALIDATION_FAILED:`.
 - Match the real `cause` when a path in `Parameters` or `ResultSelector` does not resolve (without its `An error occurred while executing the state ...` prefix).
+- Run Wait states with `Seconds` and `SecondsPath` ([docs/asl.md](docs/asl.md#wait)).
 - Replace Lambda function names from the definition with local ones using `SFN_LOCAL_LAMBDA_FUNCTION_MAP` ([docs/configuration.md](docs/configuration.md#lambda-function-names)).
