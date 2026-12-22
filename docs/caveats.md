@@ -19,4 +19,4 @@ Known differences from the real Step Functions.
   `null` counting as present, the cause of `States.NoChoiceMatched`, and `States.Runtime` for an unresolved `Variable`,
   and which elements make a [JSONPath filter](asl.md#filters) fail with a type error.
 - The `cause` of a path or filter failure in `Parameters` and `ResultSelector` has no
-  `An error occurred while executing the state ...` prefix, and prints the input without spaces.
+  `An error occurred while executing the state ...` prefix, and prints the input without spaces and with its keys sorted.
